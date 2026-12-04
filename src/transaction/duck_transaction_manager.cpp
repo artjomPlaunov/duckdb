@@ -1,5 +1,4 @@
 #include "duckdb/transaction/duck_transaction_manager.hpp"
-#include "duckdb/transaction/commit_foreign_keys.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/logging/log_manager.hpp"
@@ -17,6 +16,7 @@
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/storage/foreign_key_check.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection_manager.hpp"
@@ -479,7 +479,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		if (!error.HasError()) {
 			// the statements checked the foreign keys before the commits since: check them against those
 			try {
-				CommitForeignKeyCheck::Verify(context, transaction);
+				ForeignKeyCheck::VerifyCommit(context, transaction);
 			} catch (std::exception &ex) {
 				error = ErrorData(ex);
 			}
