@@ -1370,7 +1370,8 @@ void DataTable::VerifyStatementUniqueKeys(ClientContext &context, idx_t first_lo
 		}
 		rows.CheckCardinality(count);
 		// the index list is locked per chunk only: a concurrent DROP INDEX retires its entry under that lock
-		info->indexes.VerifyUniqueIndexes(&storage->GetDeleteIndexes(), rows, nullptr);
+		// an index created during the scan is checked by the commit's insert into the index, not on unscanned columns
+		info->indexes.VerifyUniqueIndexes(&storage->GetDeleteIndexes(), rows, nullptr, key_columns);
 		// as per chunk: the conflicts with committed rows first, then the ones with the transaction's own rows
 		if (local_error.HasError() && scan_chunk.data.back().Values<row_t>()[count - 1].GetValue() >= local_error_row) {
 			local_error.Throw();

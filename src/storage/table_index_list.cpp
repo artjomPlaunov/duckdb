@@ -1,4 +1,5 @@
 #include "duckdb/storage/table/table_index_list.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "duckdb/common/typedefs.hpp"
@@ -277,12 +278,22 @@ bool TableIndexList::HasUniqueIndexes() const {
 }
 
 void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
-                                         optional_ptr<ConflictManager> manager) const {
+                                         optional_ptr<ConflictManager> manager,
+                                         optional_ptr<const unordered_set<column_t>> available_columns) const {
 	annotated_lock_guard lock(index_entries_lock);
 	if (!manager) {
 		for (const auto &entry : index_entries) {
 			if (!entry->IsUnique() || entry->IsDeferred() || entry->GetIndexType() != ART::TYPE_NAME) {
 				continue;
+			}
+			if (available_columns) {
+				auto index_columns = entry->GetStorageInfo().column_set;
+				auto is_available = [&](column_t column) {
+					return available_columns->count(column) != 0;
+				};
+				if (!std::all_of(index_columns.begin(), index_columns.end(), is_available)) {
+					continue;
+				}
 			}
 			auto delete_entry = delete_indexes ? delete_indexes->FindEntry(*entry) : nullptr;
 			entry->VerifyAppend(delete_entry, chunk, nullptr);

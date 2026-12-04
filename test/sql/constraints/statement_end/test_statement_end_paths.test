@@ -64,7 +64,7 @@ SELECT count(*), min(id), max(id) FROM tt;
 
 # an attached database
 statement ok
-ATTACH '__TEST_DIR__/statement_end_attached.db' AS a;
+ATTACH '{TEST_DIR}/statement_end_attached.db' AS a;
 
 statement ok
 CREATE TABLE a.t (id INTEGER PRIMARY KEY);
