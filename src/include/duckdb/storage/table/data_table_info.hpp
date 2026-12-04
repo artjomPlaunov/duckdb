@@ -58,12 +58,28 @@ public:
 	Identifier GetTableName();
 	void SetTableName(Identifier name);
 
-	//! The change sequence of the last commit that removed keys from the indexes of the table, or that failed
-	atomic<idx_t> last_key_removal {0};
-	//! The change sequence of the last commit that appended rows to the table, or that failed
-	atomic<idx_t> last_append {0};
+	//! Stamps the table with the commit id of a commit that removed index keys of the table (or failed)
+	void StampKeyRemoval(transaction_t commit_id) {
+		last_key_removal = commit_id;
+	}
+	//! Stamps the table with the commit id of a commit that appended rows to the table (or failed)
+	void StampAppend(transaction_t commit_id) {
+		last_append = commit_id;
+	}
+	//! Whether a commit after the start of the transaction removed index keys of the table
+	bool KeysRemovedSince(transaction_t start_time) const {
+		return last_key_removal.load() > start_time;
+	}
+	//! Whether a commit after the start of the transaction appended rows to the table
+	bool AppendedSince(transaction_t start_time) const {
+		return last_append.load() > start_time;
+	}
 
 private:
+	//! The commit id of the last commit that removed index keys of the table, or that failed
+	atomic<transaction_t> last_key_removal {0};
+	//! The commit id of the last commit that appended rows to the table, or that failed
+	atomic<transaction_t> last_append {0};
 	//! The database instance of the table
 	AttachedDatabase &db;
 	//! The table IO manager

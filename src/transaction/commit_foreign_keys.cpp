@@ -30,11 +30,6 @@ vector<LogicalType> GetPhysicalTypes(TableCatalogEntry &entry) {
 	return types;
 }
 
-//! Whether a commit since the transaction started stamped the table
-bool ChangedSinceStart(DuckTransaction &transaction, const atomic<idx_t> &stamp) {
-	return stamp.load() > transaction.start_change_sequence;
-}
-
 void LogCheck(ClientContext &context, DuckTableEntry &entry, DuckTransaction &transaction, const char *side) {
 	DUCKDB_LOG(context, TransactionLogType, entry.ParentCatalog().GetAttached(), side, transaction.GetTransactionId());
 }
@@ -54,7 +49,7 @@ void VerifyLocalChildRows(ClientContext &context, DuckTransaction &transaction, 
 		return;
 	}
 	// the statements checked the keys against the parent rows of every commit before the transaction started
-	if (!ChangedSinceStart(transaction, parent->GetStorage().GetDataTableInfo()->last_key_removal)) {
+	if (!parent->GetStorage().GetDataTableInfo()->KeysRemovedSince(transaction.start_time)) {
 		return;
 	}
 	LogCheck(context, child, transaction, "Foreign key commit check of referencing rows");
@@ -83,7 +78,7 @@ void VerifyRemovedParentRows(ClientContext &context, DuckTransaction &transactio
 		return;
 	}
 	// the statements checked the removed keys against the child rows of every commit before the transaction started
-	if (!ChangedSinceStart(transaction, child->GetStorage().GetDataTableInfo()->last_append)) {
+	if (!child->GetStorage().GetDataTableInfo()->AppendedSince(transaction.start_time)) {
 		return;
 	}
 	auto &parent_table = parent.GetStorage();

@@ -56,8 +56,6 @@ public:
 	idx_t catalog_version_before_commit = 0;
 
 	atomic<idx_t> catalog_version;
-	//! The change sequence of the transaction manager when the transaction started
-	idx_t start_change_sequence = 0;
 
 	//! Transactions undergo Cleanup, after (1) removing them directly in RemoveTransaction,
 	//! or (2) after they enter cleanup_queue.

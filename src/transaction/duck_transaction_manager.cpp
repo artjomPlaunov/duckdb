@@ -111,7 +111,6 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 	// create the actual transaction
 	auto transaction = make_uniq<DuckTransaction>(*this, context, start_time, view, catalog_version);
 	auto &transaction_ref = *transaction;
-	transaction_ref.start_change_sequence = change_sequence;
 
 	// store it in the set of active transactions
 	active_transactions.push_back(std::move(transaction));
@@ -574,20 +573,18 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 	}
 	if (has_changes) {
-		// under the commit lock and the transaction lock: later transactions run their statement checks after it.
-		// A failed commit stamps both changes: its undo walk removed index keys and its revert put them back, so
-		// the statements that ran meanwhile can have missed keys of either side
-		auto stamp = ++change_sequence;
+		// under the transaction lock: a transaction that starts later has a start time above the commit id.
+		// A failed commit stamps both sides: its undo walk removed index keys and its revert put them back
 		for (auto &table : appended_tables) {
-			table->last_append = stamp;
+			table->StampAppend(info.commit_id);
 			if (error.HasError()) {
-				table->last_key_removal = stamp;
+				table->StampKeyRemoval(info.commit_id);
 			}
 		}
 		for (auto &table : deleted_tables) {
-			table->last_key_removal = stamp;
+			table->StampKeyRemoval(info.commit_id);
 			if (error.HasError()) {
-				table->last_append = stamp;
+				table->StampAppend(info.commit_id);
 			}
 		}
 	}
