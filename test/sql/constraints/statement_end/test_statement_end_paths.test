@@ -1,0 +1,101 @@
+# name: test/sql/constraints/statement_end/test_statement_end_paths.test
+# description: The statement-end unique probe on the parallel insert, temporary tables and attached databases
+# group: [statement_end]
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET preserve_insertion_order = false;
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO t VALUES (150000, 0), (500, 0);
+
+# a large parallel insert merges its row groups into the local storage
+statement error
+INSERT INTO t SELECT i, i FROM range(400000) r(i) WHERE i <> 500;
+----
+<REGEX>:Constraint Error: Duplicate key "id: 150000" violates primary key constraint.*
+
+# a small parallel insert appends its rows when it finalizes
+statement error
+INSERT INTO t SELECT i, i FROM range(1000) r(i);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 500" violates primary key constraint.*
+
+query I
+SELECT count(*) FROM t;
+----
+2
+
+statement ok
+INSERT INTO t SELECT i, i FROM range(400000) r(i) WHERE i NOT IN (500, 150000);
+
+query II
+SELECT count(*), count(DISTINCT id) FROM t;
+----
+400000	400000
+
+statement ok
+RESET preserve_insertion_order;
+
+# a temporary table
+statement ok
+CREATE TEMPORARY TABLE tt (id INTEGER PRIMARY KEY);
+
+statement ok
+INSERT INTO tt SELECT i FROM range(5000) r(i);
+
+statement ok
+UPDATE tt SET id = id + 1;
+
+statement error
+INSERT INTO tt VALUES (5000);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 5000" violates primary key constraint.*
+
+query III
+SELECT count(*), min(id), max(id) FROM tt;
+----
+5000	1	5000
+
+# an attached database
+statement ok
+ATTACH '__TEST_DIR__/statement_end_attached.db' AS a;
+
+statement ok
+CREATE TABLE a.t (id INTEGER PRIMARY KEY);
+
+statement ok
+INSERT INTO a.t SELECT i FROM range(5000) r(i);
+
+statement ok
+UPDATE a.t SET id = id + 1;
+
+statement error
+INSERT INTO a.t VALUES (1);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 1" violates primary key constraint.*
+
+query III
+SELECT count(*), min(id), max(id) FROM a.t;
+----
+5000	1	5000
+
+statement ok
+DETACH a;
+
+# a committed duplicate in an early row and a NULL in a later chunk: NOT NULL is checked per chunk, so it is reported
+statement ok
+CREATE TABLE tn (id INTEGER PRIMARY KEY, v INTEGER NOT NULL);
+
+statement ok
+INSERT INTO tn VALUES (0, 0);
+
+statement error
+INSERT INTO tn SELECT i, CASE WHEN i = 3000 THEN NULL ELSE i END FROM range(4000) r(i);
+----
+<REGEX>:Constraint Error: NOT NULL constraint failed: tn.v.*

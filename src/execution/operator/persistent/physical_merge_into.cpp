@@ -1,6 +1,5 @@
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/execution/operator/persistent/physical_batch_insert.hpp"
 #include "duckdb/execution/operator/persistent/physical_delete.hpp"
 #include "duckdb/execution/operator/persistent/physical_insert.hpp"
 #include "duckdb/execution/operator/persistent/physical_update.hpp"
@@ -372,8 +371,6 @@ static optional_ptr<DuckTableEntry> GetActionTable(PhysicalOperator &op) {
 	switch (op.type) {
 	case PhysicalOperatorType::INSERT:
 		return op.Cast<PhysicalInsert>().insert_table;
-	case PhysicalOperatorType::BATCH_INSERT:
-		return op.Cast<PhysicalBatchInsert>().insert_table;
 	case PhysicalOperatorType::UPDATE:
 		return &op.Cast<PhysicalUpdate>().tableref;
 	case PhysicalOperatorType::DELETE_OPERATOR:

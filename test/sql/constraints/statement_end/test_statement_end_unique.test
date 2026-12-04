@@ -1,0 +1,209 @@
+# name: test/sql/constraints/statement_end/test_statement_end_unique.test
+# description: Unique keys are probed in the table's index at the end of a statement, so keys can move between rows
+# group: [statement_end]
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO t SELECT i, i FROM range(5000) t(i);
+
+# a key shift over committed rows crosses many chunks, in autocommit
+statement ok
+UPDATE t SET id = id + 1;
+
+query III
+SELECT count(*), min(id), max(id) FROM t;
+----
+5000	1	5000
+
+# and in a transaction
+statement ok
+BEGIN;
+
+statement ok
+UPDATE t SET id = id - 1;
+
+query III
+SELECT count(*), min(id), max(id) FROM t;
+----
+5000	0	4999
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*), count(DISTINCT id), max(id) FROM t;
+----
+5000	5000	4999
+
+# the index still enforces the key, with the statement-time errors
+statement error
+INSERT INTO t VALUES (7, 0);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 7" violates primary key constraint.*
+
+statement error
+UPDATE t SET id = 3 WHERE id = 4;
+----
+<REGEX>:Constraint Error: Duplicate key "id: 3" violates primary key constraint.*
+
+statement error
+INSERT INTO t VALUES (6000, 0), (6000, 1);
+----
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "6000".*
+
+# a shift that ends on a committed key fails
+statement error
+UPDATE t SET id = id + 1 WHERE id < 4999 AND id >= 4000;
+----
+<REGEX>:Constraint Error: Duplicate key "id: 4999" violates primary key constraint.*
+
+statement ok
+BEGIN;
+
+statement error
+INSERT INTO t VALUES (7, 0);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 7" violates primary key constraint.*
+
+statement ok
+ROLLBACK;
+
+# a failing statement with RETURNING returns the error and no rows
+statement error
+INSERT INTO t VALUES (8000, 0), (8, 0) RETURNING id;
+----
+<REGEX>:Constraint Error: Duplicate key "id: 8" violates primary key constraint.*
+
+statement error
+UPDATE t SET id = id + 1 WHERE id = 3999 OR id >= 4001 RETURNING id;
+----
+<REGEX>:Constraint Error: Duplicate key "id: 4000" violates primary key constraint.*
+
+statement ok
+BEGIN;
+
+statement error
+INSERT INTO t (id) SELECT i FROM range(10000, 13000) t(i) UNION ALL SELECT 9 RETURNING id;
+----
+<REGEX>:Constraint Error: Duplicate key "id: 9" violates primary key constraint.*
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM t WHERE id >= 5000;
+----
+0
+
+# a shift with RETURNING
+statement ok
+UPDATE t SET id = id + 1 RETURNING id;
+
+query II
+SELECT count(*), max(id) FROM t;
+----
+5000	5000
+
+# deleted keys can be inserted again by the same or a later statement
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM t WHERE id <= 100;
+
+statement ok
+INSERT INTO t SELECT i, -i FROM range(1, 101) t(i);
+
+statement error
+INSERT INTO t VALUES (50, 0);
+----
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "50".*
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM t WHERE id <= 3000;
+
+statement ok
+INSERT INTO t SELECT i, -i FROM range(1, 3001) t(i);
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*), count(DISTINCT id), sum(v) FILTER (WHERE id <= 3000) FROM t;
+----
+5000	5000	-4501500
+
+# the transaction-local rows inserted and deleted in one transaction
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t VALUES (9000, 0);
+
+statement ok
+DELETE FROM t WHERE id = 9000;
+
+statement ok
+INSERT INTO t VALUES (9000, 1);
+
+statement ok
+COMMIT;
+
+query I
+SELECT v FROM t WHERE id = 9000;
+----
+1
+
+# with immediate transactions
+statement ok
+SET immediate_transaction_mode = true;
+
+statement ok
+UPDATE t SET id = id + 1 WHERE id < 9000;
+
+query III
+SELECT count(*), min(id), max(id) FILTER (WHERE id < 9000) FROM t;
+----
+5001	2	5001
+
+statement ok
+RESET immediate_transaction_mode;
+
+# a key declared IMMEDIATE is checked at the end of the statement, a DEFERRED one at commit
+statement ok
+CREATE TABLE ti (a INTEGER UNIQUE IMMEDIATE, b INTEGER UNIQUE DEFERRED);
+
+statement ok
+INSERT INTO ti SELECT i, i FROM range(5000) t(i);
+
+statement ok
+UPDATE ti SET a = a + 1, b = b + 1;
+
+statement error
+UPDATE ti SET a = 5 WHERE a = 6;
+----
+<REGEX>:Constraint Error: Duplicate key "a: 5" violates unique constraint.*
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE ti SET b = 5 WHERE b = 6;
+
+statement error
+COMMIT;
+----
+<REGEX>:.*Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key.*
+
+query IIII
+SELECT count(*), min(a), max(a), max(b) FROM ti;
+----
+5000	1	5000	5000

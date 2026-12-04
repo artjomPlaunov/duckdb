@@ -1,0 +1,75 @@
+# name: test/sql/constraints/statement_end/test_statement_end_batch_insert.test
+# description: Guards the unique key errors of the batch insert (INSERT ... SELECT and COPY with preserved order), unchanged by probing the keys at the end of the statement
+# group: [statement_end]
+
+statement ok
+SET threads = 4;
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO t VALUES (150000, 0), (390000, 0);
+
+# the error names the first violating row in row order
+statement error
+INSERT INTO t SELECT i, i FROM range(400000) r(i);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 150000" violates primary key constraint.*
+
+statement error
+INSERT INTO t SELECT 400000 - i, i FROM range(400000) r(i);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 390000" violates primary key constraint.*
+
+query I
+SELECT count(*) FROM t;
+----
+2
+
+# without a conflict
+statement ok
+INSERT INTO t SELECT i, i FROM range(400000) r(i) WHERE i NOT IN (150000, 390000);
+
+query II
+SELECT count(*), count(DISTINCT id) FROM t;
+----
+400000	400000
+
+# deleted keys can be inserted again
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM t WHERE id < 300000;
+
+statement ok
+INSERT INTO t SELECT i, -i FROM range(300000) r(i);
+
+statement error
+INSERT INTO t SELECT i, -i FROM range(299990, 300000) r(i);
+----
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "299990".*
+
+statement ok
+ROLLBACK;
+
+# COPY into a table with a key
+statement ok
+COPY (SELECT i AS id, i AS v FROM range(400000, 500000) r(i) UNION ALL SELECT 390000, 0) TO '{TEST_DIR}/statement_end_batch.csv';
+
+statement error
+COPY t FROM '{TEST_DIR}/statement_end_batch.csv';
+----
+<REGEX>:Constraint Error: Duplicate key "id: 390000" violates primary key constraint.*
+
+statement ok
+DELETE FROM t WHERE id = 390000;
+
+statement ok
+COPY t FROM '{TEST_DIR}/statement_end_batch.csv';
+
+query II
+SELECT count(*), count(DISTINCT id) FROM t;
+----
+500000	500000

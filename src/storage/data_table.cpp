@@ -953,7 +953,7 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		}
 	}
 
-	if (HasUniqueIndexes()) {
+	if (constraint_mode == AppendConstraintMode::PER_CHUNK && HasUniqueIndexes()) {
 		info->indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager);
 	}
 
@@ -1065,8 +1065,8 @@ void DataTable::LocalAppend(LocalAppendState &state, DuckTableEntry &table_entry
 }
 
 void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
-                            const vector<unique_ptr<BoundConstraint>> &bound_constraints,
-                            AppendConstraintMode constraint_mode, bool unsafe) {
+                            const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool unsafe,
+                            AppendConstraintMode constraint_mode) {
 	LocalAppendState append_state;
 	InitializeLocalAppend(append_state, table, context, bound_constraints, constraint_mode);
 	LocalAppend(append_state, table, context, chunk, unsafe);
@@ -1196,11 +1196,84 @@ idx_t DataTable::GetLocalRowCount(ClientContext &context) {
 
 void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_local_row,
                                            optional_ptr<StatementDeletedRows> deleted_rows) {
-	// the referenced keys that the statement removed, then the keys that its new rows reference
+	// main's precedence: the referenced keys the statement removed, its unique keys, then the keys it references
 	if (deleted_rows) {
 		StatementForeignKeyCheck::VerifyDeletedRows(context, *deleted_rows);
 	}
+	VerifyStatementUniqueKeys(context, first_local_row);
 	StatementForeignKeyCheck::VerifyNewRows(context, *this, first_local_row);
+}
+
+void DataTable::VerifyStatementUniqueKeys(ClientContext &context, idx_t first_local_row) {
+	if (!HasUniqueIndexes()) {
+		return;
+	}
+	auto &transaction = DuckTransaction::Get(context, db);
+	auto storage = transaction.GetLocalStorage().GetStorage(*this);
+	if (!storage) {
+		return;
+	}
+	auto flush_key = storage->LockShared();
+	auto &collection = storage->GetCollection();
+	auto end_row = collection.GetNextRowId();
+	if (first_local_row >= end_row) {
+		return;
+	}
+
+	// scan the key columns and the row ids of the statement's rows, in row order
+	auto key_columns = info->indexes.GetUniqueIndexColumns();
+	vector<StorageIndex> column_ids(key_columns.begin(), key_columns.end());
+	std::sort(column_ids.begin(), column_ids.end());
+	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	auto &types = collection.GetTypes();
+	vector<LogicalType> scan_types;
+	for (idx_t i = 0; i + 1 < column_ids.size(); i++) {
+		scan_types.push_back(types[column_ids[i].GetPrimaryIndex()]);
+	}
+	scan_types.push_back(LogicalType::ROW_TYPE);
+
+	// the local rows are numbered from MAX_ROW_ID
+	auto local_start = NumericCast<idx_t>(MAX_ROW_ID);
+	auto first_row_id = NumericCast<row_t>(local_start + first_local_row);
+	TableScanState scan_state;
+	scan_state.Initialize(column_ids);
+	collection.InitializeScanWithOffset(context.GetContext(), scan_state.local_state, column_ids,
+	                                    local_start + first_local_row, local_start + end_row);
+	DataChunk scan_chunk;
+	scan_chunk.Initialize(context, scan_types);
+	// the index expressions refer to all table columns: the columns that are not scanned stay empty
+	DataChunk rows;
+	rows.InitializeEmpty(types);
+	SelectionVector sel(STANDARD_VECTOR_SIZE);
+	while (true) {
+		scan_chunk.Reset();
+		scan_state.local_state.Scan(transaction, scan_chunk);
+		if (scan_chunk.size() == 0) {
+			break;
+		}
+		// the scan starts at the vector of the first row
+		idx_t count = 0;
+		for (auto entry : scan_chunk.data.back().Values<row_t>()) {
+			if (entry.GetValue() >= first_row_id) {
+				sel.set_index(count++, entry.GetIndex());
+			}
+		}
+		if (count == 0) {
+			continue;
+		}
+		if (count != scan_chunk.size()) {
+			scan_chunk.Slice(sel, count);
+		}
+		for (idx_t c = 0; c < types.size(); c++) {
+			rows.data[c].Reference(Value(types[c]), count_t(count));
+		}
+		for (idx_t i = 0; i + 1 < column_ids.size(); i++) {
+			rows.data[column_ids[i].GetPrimaryIndex()].Reference(scan_chunk.data[i]);
+		}
+		rows.CheckCardinality(count);
+		// the index list is locked per chunk only: a concurrent DROP INDEX retires its entry under that lock
+		info->indexes.VerifyUniqueIndexes(&storage->GetDeleteIndexes(), rows, nullptr);
+	}
 }
 
 void DataTable::AppendLock(DuckTransaction &transaction, TableAppendState &state) {

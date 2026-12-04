@@ -1,0 +1,34 @@
+# name: test/sql/constraints/statement_end/test_statement_end_drop_index.test_slow
+# description: The statement-end unique probe while other connections create and drop unique indexes
+# group: [statement_end]
+
+statement ok
+CREATE TABLE t (id BIGINT, v BIGINT);
+
+statement ok
+CREATE UNIQUE INDEX keep_idx ON t(v);
+
+concurrentloop i 0 2
+
+loop j 0 30
+
+statement maybe
+CREATE UNIQUE INDEX idx_${i} ON t(id);
+----
+
+statement maybe
+INSERT INTO t SELECT r + ${i} * 100000000 + ${j} * 1000000, r + ${i} * 100000000 + ${j} * 1000000 FROM range(300000) r(r);
+----
+
+statement maybe
+DROP INDEX IF EXISTS idx_${i};
+----
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) = count(DISTINCT v) FROM t;
+----
+true
