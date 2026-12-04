@@ -476,13 +476,16 @@ void IndexEntry::VerifyForeignKey(const shared_ptr<IndexEntry> &delete_entry, Da
 
 	bound_index.VerifyConstraint(chunk, index_append_info, conflict_manager);
 	if (auto delta = deltas.Find(IndexDeltaType::ADDED_DATA)) {
-		// if we have added any rows during checkpoint - check in that index as well
+		// rows committed while a checkpoint runs are only in this delta; the transaction's deletes excuse them
 		IndexAppendInfo added_data_info;
+		if (delete_entry) {
+			added_data_info.delete_indexes.push_back(delete_entry->owned_index->Cast<BoundIndex>());
+		}
 		delta->VerifyConstraint(chunk, added_data_info, conflict_manager);
 	}
 }
 
-void IndexEntry::LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback) {
+void IndexEntry::LookupRowIds(DataChunk &chunk, const IndexRowIdCallback &callback) {
 	auto entry_lock = lock.GetSharedLock();
 	D_ASSERT(owned_index->IsBound());
 	owned_index->Cast<BoundIndex>().LookupRowIds(chunk, callback);

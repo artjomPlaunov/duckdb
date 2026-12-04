@@ -1,5 +1,7 @@
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/transaction/commit_foreign_keys.hpp"
+#include "duckdb/storage/data_table.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/logging/log_manager.hpp"
 
 #include "duckdb/main/client_data.hpp"
@@ -109,6 +111,7 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 	// create the actual transaction
 	auto transaction = make_uniq<DuckTransaction>(*this, context, start_time, view, catalog_version);
 	auto &transaction_ref = *transaction;
+	transaction_ref.start_change_sequence = change_sequence;
 
 	// store it in the set of active transactions
 	active_transactions.push_back(std::move(transaction));
@@ -457,6 +460,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 	}
 	bool has_changes = !error.HasError() && transaction.ChangesMade() && db.HasStorageManager();
+	// the tables this commit appends to and deletes from, stamped once it is done
+	vector<shared_ptr<DataTableInfo>> appended_tables;
+	vector<shared_ptr<DataTableInfo>> deleted_tables;
 	bool should_write_to_wal = has_changes && transaction.ShouldWriteToWAL(db);
 	if (has_changes) {
 		// appending the local storage and writing the WAL can take long: other transactions run meanwhile
@@ -467,8 +473,14 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		held_commit_lock = db.GetStorageManager().GetCommitLock();
 		// a commit that failed while we waited for the commit lock may have invalidated the database
 		error = db.InvalidationError("commit");
+		for (auto &storage : transaction.GetLocalStorage().GetStorages()) {
+			if (!storage->is_dropped) {
+				appended_tables.push_back(storage->table_ref.get().GetDataTableInfo());
+			}
+		}
+		deleted_tables = transaction.GetDeletedTables();
 		if (!error.HasError()) {
-			// the statements checked the foreign keys against their snapshots: check them against every commit
+			// the statements checked the foreign keys before the commits since: check them against those
 			try {
 				CommitForeignKeyCheck::Verify(context, transaction);
 			} catch (std::exception &ex) {
@@ -559,6 +571,24 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		// check if catalog changes were made
 		if (transaction.catalog_version >= TRANSACTION_ID_START) {
 			transaction.catalog_version = ++last_committed_version;
+		}
+	}
+	if (has_changes) {
+		// under the commit lock and the transaction lock: later transactions run their statement checks after it.
+		// A failed commit stamps both changes: its undo walk removed index keys and its revert put them back, so
+		// the statements that ran meanwhile can have missed keys of either side
+		auto stamp = ++change_sequence;
+		for (auto &table : appended_tables) {
+			table->last_append = stamp;
+			if (error.HasError()) {
+				table->last_key_removal = stamp;
+			}
+		}
+		for (auto &table : deleted_tables) {
+			table->last_key_removal = stamp;
+			if (error.HasError()) {
+				table->last_append = stamp;
+			}
 		}
 	}
 	OnCommitCheckpointDecision(checkpoint_decision, transaction);

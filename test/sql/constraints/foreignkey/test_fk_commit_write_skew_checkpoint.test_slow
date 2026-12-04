@@ -33,7 +33,7 @@ statement ok
 INSERT INTO db.p VALUES (100);
 
 statement ok
-SET GLOBAL debug_checkpoint_sleep_ms = 2000;
+SET GLOBAL debug_checkpoint_sleep_ms = 8000;
 
 # a parent that was committed while the checkpoint runs, deleted by the transaction that inserts its child
 concurrentloop threadid 0 2
@@ -43,7 +43,7 @@ statement ok
 CHECKPOINT db;
 
 onlyif threadid=1
-sleep 400 millisecond
+sleep 1000 millisecond
 
 onlyif threadid=1
 statement ok
@@ -84,6 +84,7 @@ SELECT count(*) FROM db.p WHERE id = 50;
 statement ok
 INSERT INTO db.p VALUES (101);
 
+# the sleeps leave about a second between the steps, and the checkpoint runs for eight seconds
 # a parent delete that commits while the checkpoint runs, then the commit of its child
 concurrentloop threadid 0 3
 
@@ -92,7 +93,7 @@ statement ok
 CHECKPOINT db;
 
 onlyif threadid=1
-sleep 200 millisecond
+sleep 500 millisecond
 
 onlyif threadid=1
 statement ok
@@ -103,7 +104,7 @@ statement ok
 INSERT INTO db.c VALUES (1);
 
 onlyif threadid=1
-sleep 800 millisecond
+sleep 2500 millisecond
 
 onlyif threadid=1
 statement error
@@ -112,7 +113,7 @@ COMMIT;
 <REGEX>:.*Failed to commit: Violates foreign key constraint because key "id: 1" does not exist in the referenced table.*
 
 onlyif threadid=2
-sleep 500 millisecond
+sleep 1500 millisecond
 
 onlyif threadid=2
 statement ok
@@ -131,7 +132,7 @@ statement ok
 CHECKPOINT db;
 
 onlyif threadid=1
-sleep 200 millisecond
+sleep 500 millisecond
 
 onlyif threadid=1
 statement ok
@@ -142,7 +143,7 @@ statement ok
 DELETE FROM db.p WHERE id = 2;
 
 onlyif threadid=1
-sleep 800 millisecond
+sleep 2500 millisecond
 
 onlyif threadid=1
 statement error
@@ -151,7 +152,7 @@ COMMIT;
 <REGEX>:.*Failed to commit: Violates foreign key constraint because key "pid: 2" is still referenced.*
 
 onlyif threadid=2
-sleep 500 millisecond
+sleep 1500 millisecond
 
 onlyif threadid=2
 statement ok
@@ -170,7 +171,7 @@ statement ok
 CHECKPOINT db;
 
 onlyif threadid=1
-sleep 200 millisecond
+sleep 500 millisecond
 
 onlyif threadid=1
 statement ok
@@ -181,21 +182,21 @@ statement ok
 DELETE FROM db.p WHERE id = 7;
 
 onlyif threadid=1
-sleep 800 millisecond
+sleep 2500 millisecond
 
 onlyif threadid=1
 statement ok
 COMMIT;
 
 onlyif threadid=2
-sleep 400 millisecond
+sleep 1200 millisecond
 
 onlyif threadid=2
 statement ok
 INSERT INTO db.c VALUES (7);
 
 onlyif threadid=2
-sleep 200 millisecond
+sleep 800 millisecond
 
 onlyif threadid=2
 statement ok

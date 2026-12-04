@@ -55,8 +55,8 @@ public:
 //! ADDED_DATA and REMOVED_DATA hold the changes made during a checkpoint or while CREATE INDEX builds the index.
 enum class IndexDeltaType : uint8_t { DELETED_ROWS_IN_USE, ADDED_DATA, REMOVED_DATA };
 
-//! Receives the row ids of the key of one row of a lookup
-using IndexRowIdsCallback = std::function<void(idx_t row, const unsafe_vector<row_t> &row_ids)>;
+//! Receives one row id of the key of a row of a lookup; returns false to skip the other row ids of that key
+using IndexRowIdCallback = std::function<bool(idx_t row, row_t row_id)>;
 
 //! The index is an abstract base class that serves as the basis for indexes
 class BoundIndex : public Index {
@@ -126,9 +126,8 @@ public:
 	//! Verifies the constraint for a chunk of data.
 	virtual void VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictManager &manager)
 	    DUCKDB_EXCLUDES(lock);
-	//! Calls the callback with the row ids of the key of each row of the chunk (none if the index does not hold the
-	//! key); rows with a NULL key are skipped
-	virtual void LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback) const DUCKDB_EXCLUDES(lock);
+	//! Calls the callback with the row ids of the key of each row of the chunk; rows with a NULL key are skipped
+	virtual void LookupRowIds(DataChunk &chunk, const IndexRowIdCallback &callback) const DUCKDB_EXCLUDES(lock);
 	//! Appends the row ids of every key of the index
 	virtual void GetAllRowIds(unsafe_vector<row_t> &row_ids) const DUCKDB_EXCLUDES(lock);
 
