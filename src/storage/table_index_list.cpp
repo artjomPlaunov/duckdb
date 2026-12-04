@@ -544,30 +544,6 @@ shared_ptr<IndexEntry> TableIndexList::FindForeignKeyIndex(const vector<Physical
 	return nullptr;
 }
 
-void TableIndexList::VerifyForeignKey(optional_ptr<const TableIndexList> delete_indexes,
-                                      const vector<PhysicalIndex> &fk_keys, DataChunk &chunk,
-                                      ConflictManager &conflict_manager) {
-	const auto fk_type = conflict_manager.GetVerifyExistenceType() == VerifyExistenceType::APPEND_FK
-	                         ? ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE
-	                         : ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE;
-
-	// Check whether the chunk can be inserted in or deleted from the referenced table storage.
-	annotated_lock_guard lock(index_entries_lock);
-	shared_ptr<IndexEntry> entry;
-	for (const auto &candidate : index_entries) {
-		if (candidate->IsForeignKeyIndex(fk_keys, fk_type)) {
-			entry = candidate;
-			break;
-		}
-	}
-	if (!entry) {
-		throw InternalException("TableIndexList::VerifyForeignKey failed to find foreign key index");
-	}
-
-	auto delete_entry = delete_indexes ? delete_indexes->FindEntry(*entry) : nullptr;
-	entry->VerifyForeignKey(delete_entry, chunk, conflict_manager);
-}
-
 unordered_set<column_t> TableIndexList::GetIndexedColumns(const VisibilityBound bound) const {
 	annotated_lock_guard lock(index_entries_lock);
 	unordered_set<column_t> column_ids;

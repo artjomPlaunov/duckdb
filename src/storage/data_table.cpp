@@ -736,191 +736,6 @@ static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &tab
 	}
 }
 
-static idx_t FirstMissingMatch(ConflictManager &manager, const idx_t count) {
-	// Find the first non-NULL index without a match.
-	if (!manager.HasConflicts()) {
-		return 0;
-	}
-	auto conflict = manager.GetFirstInvalidIndex(count, true);
-	if (conflict.IsValid()) {
-		return conflict.GetIndex();
-	}
-	throw InternalException("expected a missing match for the index");
-}
-
-idx_t LocateErrorIndex(ConflictManager &manager, const bool is_append, const idx_t count) {
-	// We expected to find nothing, so the first error is the first match.
-	if (!is_append) {
-		return manager.GetFirstIndex();
-	}
-	// We expected to find matches for each row.
-	// Thus, the first missing match is the first error.
-	return FirstMissingMatch(manager, count);
-}
-
-static string ConstructForeignKeyError(optional_idx conflict, bool is_append, const shared_ptr<IndexEntry> &entry,
-                                       DataChunk &input) {
-	const auto verify_type = is_append ? VerifyExistenceType::APPEND_FK : VerifyExistenceType::DELETE_FK;
-	return entry->GetConstraintViolationMessage(verify_type, conflict.GetIndex(), input);
-}
-
-bool IsForeignKeyConstraintError(const ConflictManager &manager, const bool is_append, const idx_t input_count) {
-	if (is_append) {
-		// We need to find a match for all values.
-		return manager.ConflictCount() != input_count;
-	}
-	// Nothing should match.
-	return manager.ConflictCount() != 0;
-}
-
-static bool IsAppend(VerifyExistenceType verify_type) {
-	return verify_type == VerifyExistenceType::APPEND_FK;
-}
-
-void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
-                                           const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
-                                           DataChunk &chunk, VerifyExistenceType verify_type) {
-	reference<const vector<PhysicalIndex>> src_keys_ptr = bound_foreign_key.info.fk_keys;
-	reference<const vector<PhysicalIndex>> dst_keys_ptr = bound_foreign_key.info.pk_keys;
-
-	auto is_append = IsAppend(verify_type);
-	if (!is_append) {
-		src_keys_ptr = bound_foreign_key.info.pk_keys;
-		dst_keys_ptr = bound_foreign_key.info.fk_keys;
-	}
-
-	// Get the column types in their physical order. A foreign key always references a table in the same (possibly
-	// nested) schema, so we qualify it with this table's schema path.
-	auto &table_entry = Catalog::GetEntry<TableCatalogEntry>(
-	    context, QualifiedName::FromCatalogSchema(db.GetName(), info->GetSchemaPath(), bound_foreign_key.info.table));
-	vector<LogicalType> types;
-	for (auto &col : table_entry.GetColumns().Physical()) {
-		types.emplace_back(col.Type());
-	}
-
-	// Create the data chunk that has to be verified.
-	DataChunk dst_chunk;
-	dst_chunk.InitializeEmpty(types);
-	for (idx_t i = 0; i < src_keys_ptr.get().size(); i++) {
-		const auto &src_chunk = chunk.data[src_keys_ptr.get()[i].index];
-		dst_chunk.data[dst_keys_ptr.get()[i].index].Reference(src_chunk);
-	}
-
-	auto count = chunk.size();
-	if (count <= 0) {
-		return;
-	}
-
-	// Record conflicts instead of throwing immediately.
-	unordered_set<column_t> empty_column_list;
-	ConflictInfo empty_conflict_info(empty_column_list, false);
-
-	ConflictManager global_conflict_manager(verify_type, count, &empty_conflict_info);
-	global_conflict_manager.SetMode(ConflictManagerMode::SCAN);
-	ConflictManager local_conflict_manager(verify_type, count, &empty_conflict_info);
-	local_conflict_manager.SetMode(ConflictManagerMode::SCAN);
-
-	// Global constraint verification.
-	auto &data_table = table_entry.GetStorage();
-	auto &local_storage = LocalStorage::Get(context, db);
-	auto sibling_storage = local_storage.GetStorage(data_table);
-	auto sibling_delete_indexes = sibling_storage ? &sibling_storage->GetDeleteIndexes() : nullptr;
-
-	data_table.info->indexes.VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk, global_conflict_manager);
-
-	// Check if we can insert the chunk into the local storage.
-	bool local_error = false;
-	auto local_verification = sibling_storage != nullptr;
-
-	// Local constraint verification.
-	if (local_verification) {
-		auto &local_indexes = local_storage.GetIndexes(context.GetContext(), data_table);
-		local_indexes.VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk, local_conflict_manager);
-		local_error = IsForeignKeyConstraintError(local_conflict_manager, is_append, count);
-	}
-	// Global constraint verification.
-	auto global_error = IsForeignKeyConstraintError(global_conflict_manager, is_append, count);
-
-	// No constraint violation.
-	if (!global_error && !local_error) {
-		return;
-	}
-
-	// Either a global or local error occurred.
-	// We construct the error message and throw.
-	shared_ptr<IndexEntry> index_entry;
-	shared_ptr<IndexEntry> transaction_index_entry;
-	auto fk_type = is_append ? ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE : ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE;
-
-	// Check whether we can insert into the foreign key table, or delete from the reference table.
-	index_entry = data_table.info->indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type);
-	if (!local_verification) {
-		auto conflict = LocateErrorIndex(global_conflict_manager, is_append, count);
-		auto message = ConstructForeignKeyError(conflict, is_append, index_entry, dst_chunk);
-		throw ConstraintException(message);
-	}
-
-	auto &transact_index = local_storage.GetIndexes(context.GetContext(), data_table);
-	transaction_index_entry = transact_index.FindForeignKeyIndex(dst_keys_ptr, fk_type);
-
-	if (local_error && global_error && is_append) {
-		// For appends, we throw if the foreign key neither exists in the transaction nor the local storage.
-		optional_idx conflict;
-		auto global_conflicts = global_conflict_manager.HasConflicts();
-		auto local_conflicts = local_conflict_manager.HasConflicts();
-		if (!global_conflicts && !local_conflicts) {
-			conflict = 0;
-		} else if (!global_conflicts && local_conflicts) {
-			conflict = local_conflict_manager.GetFirstInvalidIndex(count, /*negate=*/true);
-		} else if (global_conflicts && !local_conflicts) {
-			conflict = global_conflict_manager.GetFirstInvalidIndex(count, /*negate=*/true);
-		} else {
-			auto &global_validity = global_conflict_manager.GetFirstValidity();
-			auto &local_validity = local_conflict_manager.GetFirstValidity();
-			for (idx_t i = 0; i < count; i++) {
-				auto global_match = global_validity.RowIsValid(i);
-				auto local_match = local_validity.RowIsValid(i);
-				if (!global_match && !local_match) {
-					conflict = i;
-					break;
-				}
-			}
-		}
-
-		if (!conflict.IsValid()) {
-			// We don't throw, every value was present in either regular or transaction storage
-			return;
-		}
-		auto message = ConstructForeignKeyError(conflict, true, index_entry, dst_chunk);
-		throw ConstraintException(message);
-	}
-
-	if (!is_append) {
-		if (global_error) {
-			auto conflict = LocateErrorIndex(global_conflict_manager, false, count);
-			auto message = ConstructForeignKeyError(conflict, false, index_entry, dst_chunk);
-			throw ConstraintException(message);
-		}
-
-		D_ASSERT(local_conflict_manager.HasConflicts());
-		auto conflict = LocateErrorIndex(local_conflict_manager, false, count);
-		auto message = ConstructForeignKeyError(conflict, false, transaction_index_entry, dst_chunk);
-		throw ConstraintException(message);
-	}
-}
-
-void DataTable::VerifyAppendForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
-                                                 const BoundForeignKeyConstraint &bound_foreign_key,
-                                                 ClientContext &context, DataChunk &chunk) {
-	VerifyForeignKeyConstraint(storage, bound_foreign_key, context, chunk, VerifyExistenceType::APPEND_FK);
-}
-
-void DataTable::VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
-                                                 const BoundForeignKeyConstraint &bound_foreign_key,
-                                                 ClientContext &context, DataChunk &chunk) {
-	VerifyForeignKeyConstraint(storage, bound_foreign_key, context, chunk, VerifyExistenceType::DELETE_FK);
-}
-
 void DataTable::VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
                                     const BoundConstraint &constraint) {
 	if (constraint.type != ConstraintType::NOT_NULL) {
@@ -987,7 +802,7 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 				break;
 			}
 			if (!statement_state) {
-				VerifyAppendForeignKeyConstraint(storage, bound_foreign_key, context, chunk);
+				ForeignKeyCheck::VerifyParentKeys(context, table.Cast<DuckTableEntry>(), info, chunk);
 				break;
 			}
 			// this DML operator modifies only its target table: a miss is final, and is reported in row order at the
@@ -1520,70 +1335,20 @@ void DataTable::RemoveFromIndexes(Context &context, Vector &row_identifiers, idx
 //===--------------------------------------------------------------------===//
 // Delete
 //===--------------------------------------------------------------------===//
-static bool TableHasDeleteConstraints(TableCatalogEntry &table) {
-	for (auto &constraint : table.GetConstraints()) {
-		switch (constraint->type) {
-		case ConstraintType::NOT_NULL:
-		case ConstraintType::CHECK:
-		case ConstraintType::UNIQUE:
-			break;
-		case ConstraintType::FOREIGN_KEY: {
-			auto &foreign_key = constraint->Cast<ForeignKeyConstraint>();
-			if (foreign_key.info.IsDeleteConstraint()) {
-				return true;
-			}
-			break;
-		}
-		default:
-			throw NotImplementedException("Constraint type not implemented!");
-		}
-	}
-	return false;
-}
-
-void DataTable::VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
-                                        ClientContext &context, DataChunk &chunk) {
-	for (auto &constraint : state.constraint_state->bound_constraints) {
-		switch (constraint->type) {
-		case ConstraintType::NOT_NULL:
-		case ConstraintType::CHECK:
-		case ConstraintType::UNIQUE:
-			break;
-		case ConstraintType::FOREIGN_KEY: {
-			auto &bound_foreign_key = constraint->Cast<BoundForeignKeyConstraint>();
-			if (bound_foreign_key.info.IsDeleteConstraint()) {
-				VerifyDeleteForeignKeyConstraint(storage, bound_foreign_key, context, chunk);
-			}
-			break;
-		}
-		default:
-			throw NotImplementedException("Constraint type not implemented!");
-		}
-	}
-}
-
 unique_ptr<TableDeleteState> DataTable::InitializeDelete(TableCatalogEntry &table, ClientContext &context,
                                                          const vector<unique_ptr<BoundConstraint>> &bound_constraints,
                                                          optional_ptr<StatementConstraintState> statement_state) {
 	// Bind all indexes.
 	info->BindIndexes(context);
 
-	auto binder = Binder::CreateBinder(context);
-	vector<LogicalType> types;
 	auto result = make_uniq<TableDeleteState>();
 	result->statement_state = statement_state;
-	if (statement_state && statement_state->deleted_rows) {
-		result->deleted_rows = make_uniq<StatementDeletedRows>(context, statement_state->table);
-	}
-	result->has_delete_constraints = TableHasDeleteConstraints(table);
-	if (result->has_delete_constraints) {
-		// initialize the chunk if there are any constraints to verify
-		for (idx_t i = 0; i < column_definitions.size(); i++) {
-			result->col_ids.emplace_back(column_definitions[i].StorageOid());
-			types.emplace_back(column_definitions[i].Type());
-		}
-		result->verify_chunk.Initialize(Allocator::Get(context), types);
-		result->constraint_state = make_uniq<ConstraintState>(table, bound_constraints);
+	auto &table_entry = table.Cast<DuckTableEntry>();
+	// without a statement state, the removed referenced keys are checked after each delete
+	auto check_keys =
+	    statement_state ? statement_state->deleted_rows != nullptr : StatementDeletedRows::IsReferenced(table_entry);
+	if (check_keys) {
+		result->deleted_rows = make_uniq<StatementDeletedRows>(context, table_entry);
 	}
 	return result;
 }
@@ -1597,7 +1362,6 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto &local_storage = LocalStorage::Get(transaction);
-	auto storage = local_storage.GetStorage(*this);
 
 	row_identifiers.Flatten();
 	auto ids = FlatVector::GetDataMutable<row_t>(row_identifiers);
@@ -1624,27 +1388,19 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 			if (state.deleted_rows) {
 				// the rows cannot be read once they are deleted: keep their keys
 				state.deleted_rows->AddLocalRows(context, *this, offset_ids, current_count);
-			} else if (state.has_delete_constraints) {
-				// Verify any delete constraints.
-				ColumnFetchState fetch_state(context);
-				local_storage.FetchChunk(*this, offset_ids, current_count, state.col_ids, state.verify_chunk,
-				                         fetch_state);
-				VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
 			}
 			delete_count += local_storage.Delete(context.GetContext(), *this, table_entry, offset_ids, current_count);
-			continue;
+		} else {
+			if (state.deleted_rows) {
+				state.deleted_rows->AddCommittedRows(context, *this, offset_ids, current_count);
+			}
+			delete_count += row_groups->Delete(transaction, table_entry, ids + current_offset, current_count);
 		}
-
-		// This is a regular DELETE.
-		if (state.deleted_rows) {
-			state.deleted_rows->AddCommittedRows(context, *this, offset_ids, current_count);
-		} else if (state.has_delete_constraints) {
-			// Verify any delete constraints.
-			ColumnFetchState fetch_state(context);
-			Fetch(transaction, state.verify_chunk, state.col_ids, offset_ids, current_count, fetch_state);
-			VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
+		if (state.deleted_rows && !state.statement_state) {
+			// a removed key can be held again by another live row: checked once the rows are deleted
+			ForeignKeyCheck::VerifyRemovedKeys(context, *state.deleted_rows);
+			state.deleted_rows->Reset();
 		}
-		delete_count += row_groups->Delete(transaction, table_entry, ids + current_offset, current_count);
 	}
 	return delete_count;
 }

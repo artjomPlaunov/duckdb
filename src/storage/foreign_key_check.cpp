@@ -473,6 +473,11 @@ void StatementDeletedRows::Combine(StatementDeletedRows &other) {
 	rows.Combine(other.rows);
 }
 
+void StatementDeletedRows::Reset() {
+	lock_guard<mutex> guard(lock);
+	rows.Reset();
+}
+
 void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, StatementDeletedRows &deleted_rows) {
 	lock_guard<mutex> guard(deleted_rows.lock);
 	if (deleted_rows.rows.Count() == 0) {
@@ -573,8 +578,17 @@ bool ForeignKeyCheck::HasMissingParentKeys(ClientContext &context, DuckTableEntr
 	auto &transaction = DuckTransaction::Get(context, child.ParentCatalog());
 	auto &parent = GetPartner(transaction, child, foreign_key);
 	DataChunk keys;
-	MapKeyColumns(chunk, foreign_key.fk_keys, foreign_key.pk_keys, parent->GetStorage().GetTypes(), keys);
-	return FindMissingKey(transaction, *parent, foreign_key, keys).IsValid();
+	MapKeyColumns(chunk, foreign_key.fk_keys, foreign_key.pk_keys, parent.GetStorage().GetTypes(), keys);
+	return FindMissingKey(transaction, parent, foreign_key, keys).IsValid();
+}
+
+void ForeignKeyCheck::VerifyParentKeys(ClientContext &context, DuckTableEntry &child, const ForeignKeyInfo &foreign_key,
+                                       DataChunk &chunk) {
+	auto &transaction = DuckTransaction::Get(context, child.ParentCatalog());
+	auto &parent = GetPartner(transaction, child, foreign_key);
+	DataChunk keys;
+	MapKeyColumns(chunk, foreign_key.fk_keys, foreign_key.pk_keys, parent.GetStorage().GetTypes(), keys);
+	VerifyChildKeys(transaction, parent, foreign_key, keys);
 }
 
 void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,

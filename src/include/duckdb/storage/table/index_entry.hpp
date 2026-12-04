@@ -161,9 +161,6 @@ public:
 	//! Verifies that rows can be appended to the bound physical index.
 	void VerifyAppend(const shared_ptr<IndexEntry> &delete_entry, DataChunk &chunk,
 	                  optional_ptr<ConflictManager> manager);
-	//! Verifies a foreign key constraint against the physical index and its checkpoint deltas.
-	void VerifyForeignKey(const shared_ptr<IndexEntry> &delete_entry, DataChunk &chunk,
-	                      ConflictManager &conflict_manager);
 	//! Calls the callback with the row ids of each key, from the index and then from a running checkpoint's delta
 	void LookupRowIds(DataChunk &chunk, const IndexRowIdCallback &callback);
 	//! Appends the row ids of every key of the physical index

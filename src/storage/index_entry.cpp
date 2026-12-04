@@ -457,34 +457,6 @@ void IndexEntry::VerifyAppend(const shared_ptr<IndexEntry> &delete_entry, DataCh
 	}
 }
 
-void IndexEntry::VerifyForeignKey(const shared_ptr<IndexEntry> &delete_entry, DataChunk &chunk,
-                                  ConflictManager &conflict_manager) {
-	auto entry_lock = lock.GetExclusiveLock();
-	D_ASSERT(owned_index->IsBound());
-	auto &bound_index = owned_index->Cast<BoundIndex>();
-
-	IndexAppendInfo index_append_info;
-	unique_ptr<StorageLockKey> delete_lock;
-	if (delete_entry) {
-		delete_lock = delete_entry->lock.GetSharedLock();
-		D_ASSERT(delete_entry->owned_index->IsBound());
-		index_append_info.delete_indexes.push_back(delete_entry->owned_index->Cast<BoundIndex>());
-	}
-	if (auto delta = deltas.Find(IndexDeltaType::REMOVED_DATA)) {
-		index_append_info.delete_indexes.push_back(*delta);
-	}
-
-	bound_index.VerifyConstraint(chunk, index_append_info, conflict_manager);
-	if (auto delta = deltas.Find(IndexDeltaType::ADDED_DATA)) {
-		// rows committed while a checkpoint runs are only in this delta; the transaction's deletes excuse them
-		IndexAppendInfo added_data_info;
-		if (delete_entry) {
-			added_data_info.delete_indexes.push_back(delete_entry->owned_index->Cast<BoundIndex>());
-		}
-		delta->VerifyConstraint(chunk, added_data_info, conflict_manager);
-	}
-}
-
 void IndexEntry::LookupRowIds(DataChunk &chunk, const IndexRowIdCallback &callback) {
 	auto entry_lock = lock.GetSharedLock();
 	D_ASSERT(owned_index->IsBound());

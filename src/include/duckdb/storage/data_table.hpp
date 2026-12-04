@@ -339,10 +339,6 @@ private:
 	void VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
 	                         const BoundConstraint &constraint);
 
-	//! Verify constraints with a chunk from the Delete containing all columns of the table
-	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
-	                             ClientContext &context, DataChunk &chunk);
-
 	//! Probes and appends the new rows to the unique indexes in row order; returns the first conflict
 	ErrorData VerifyStatementUniqueKeys(ClientContext &context, LocalTableStorage &storage,
 	                                    const LocalRowRanges &new_rows);
@@ -354,16 +350,6 @@ private:
 	void RebuildIndexes();
 	//! Takes the commit and append locks; throws if an ALTER replaced the table
 	unique_lock<mutex> LockMainTableForIndex(unique_lock<mutex> &table_lock);
-
-	void VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
-	                                const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
-	                                DataChunk &chunk, VerifyExistenceType type);
-	void VerifyAppendForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
-	                                      const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
-	                                      DataChunk &chunk);
-	void VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
-	                                      const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
-	                                      DataChunk &chunk);
 
 private:
 	//! The table info
