@@ -61,6 +61,10 @@ public:
 	//! Asks the registered holders, newest pin first, to release their idle pins, and unregisters those that did.
 	//! Returns the number of released pins.
 	idx_t ReleaseIdlePins();
+	//! Returns the number of pins that all calls of ReleaseIdlePins released so far.
+	idx_t GetReleasedPinCount() const {
+		return released_pin_count.load(std::memory_order_relaxed);
+	}
 
 	//! The release mode is shared by all databases that use the buffer pool.
 	IdlePinRelease GetRelease() const {
@@ -75,6 +79,7 @@ private:
 	//! The holders that hold their pin, in the order in which they took it.
 	list<reference<IdlePinHolder>> holders;
 	atomic<IdlePinRelease> release {IdlePinRelease::ON_MEMORY_PRESSURE};
+	atomic<idx_t> released_pin_count {0};
 };
 
 } // namespace duckdb

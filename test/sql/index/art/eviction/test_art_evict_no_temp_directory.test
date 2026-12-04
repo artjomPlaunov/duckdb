@@ -29,12 +29,47 @@ statement ok
 INSERT INTO t SELECT key(range) FROM range(10000);
 
 statement ok
+CREATE TABLE big AS SELECT range AS i, key(range) AS s FROM range(200000);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+# Load the index.
+query I
+SELECT count(*) FROM t WHERE k >= key(0);
+----
+10000
+
+statement ok
+SET memory_limit = '8MB';
+
+# The release pass leaves the pins: the table's blocks evict each other next to the index.
+statement ok
+SET debug_index_buffer_release = 'BEFORE_EVERY_RESERVATION';
+
+query I
+SELECT sum(i) FROM big WHERE s >= key(0);
+----
+19999900000
+
+query II
+SELECT memory_usage_bytes > 1024 * 1024, temporary_storage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true	0
+
+statement ok
+SET debug_index_buffer_release = 'ON_MEMORY_PRESSURE';
+
+statement ok
 SET memory_limit = '4MB';
 
 statement error
 INSERT INTO t SELECT key(range) FROM range(10000, 60000);
 ----
-<REGEX>:.*(could not allocate|failed to pin) block.*
+Out of Memory Error
 
 query I
 SELECT temporary_storage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';

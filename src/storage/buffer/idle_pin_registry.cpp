@@ -43,6 +43,7 @@ idx_t IdlePinRegistry::ReleaseIdlePins() {
 		it = holders.erase(it);
 		released++;
 	}
+	released_pin_count += released;
 	return released;
 }
 

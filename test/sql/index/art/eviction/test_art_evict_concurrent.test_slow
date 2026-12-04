@@ -46,7 +46,8 @@ statement ok
 SET memory_limit = '16MB';
 
 # Threads 0 to 3 each write to their own table and read the first one, thread 4 checkpoints,
-# thread 5 reads all tables through their indexes.
+# thread 5 reads all tables through their indexes. A table holds at most 41,000 rows: 36,000 kept
+# and the 5,000 of a round before its delete.
 concurrentloop threadid 0 6
 
 loop round 0 10
@@ -67,7 +68,7 @@ DELETE FROM db.t{threadid} WHERE k >= db.key({round} * 5000) AND k < db.key({rou
 
 onlyif threadid<4
 query I
-SELECT count(*) <= 40000 FROM db.t0 WHERE k >= db.key(0);
+SELECT count(*) <= 41000 FROM db.t0 WHERE k >= db.key(0);
 ----
 true
 
@@ -77,7 +78,7 @@ CHECKPOINT db;
 
 onlyif threadid=5
 query I
-SELECT (SELECT count(*) FROM db.t0 WHERE k >= db.key(0)) + (SELECT count(*) FROM db.t1 WHERE k >= db.key(0)) + (SELECT count(*) FROM db.t2 WHERE k >= db.key(0)) + (SELECT count(*) FROM db.t3 WHERE k >= db.key(0)) <= 160000;
+SELECT (SELECT count(*) FROM db.t0 WHERE k >= db.key(0)) + (SELECT count(*) FROM db.t1 WHERE k >= db.key(0)) + (SELECT count(*) FROM db.t2 WHERE k >= db.key(0)) + (SELECT count(*) FROM db.t3 WHERE k >= db.key(0)) <= 164000;
 ----
 true
 

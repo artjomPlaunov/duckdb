@@ -460,15 +460,19 @@ BufferPool::EvictionResult BufferPool::EvictBlocksAndIdlePins(Context &context, 
 	if (idle_pin_registry.GetRelease() == IdlePinRelease::BEFORE_EVERY_RESERVATION) {
 		idle_pin_registry.ReleaseIdlePins();
 	}
+	auto released_pins = idle_pin_registry.GetReleasedPinCount();
 	for (idx_t round = 0;; round++) {
 		auto result = EvictBlocks(context, tag, extra_memory, memory_limit, buffer);
 		if (result.success || round == IDLE_PIN_RELEASE_ROUNDS) {
 			return result;
 		}
-		// Another thread can have released the pins, so a first round that releases nothing still evicts again.
-		if (idle_pin_registry.ReleaseIdlePins() == 0 && round > 0) {
+		idle_pin_registry.ReleaseIdlePins();
+		// Evict again, if this thread or another one released pins since the last attempt.
+		auto released_pins_now = idle_pin_registry.GetReleasedPinCount();
+		if (released_pins_now == released_pins) {
 			return result;
 		}
+		released_pins = released_pins_now;
 	}
 }
 

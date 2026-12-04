@@ -124,7 +124,7 @@ bool FixedSizeBuffer::ReleaseIdlePin() {
 	if (!idle_pin_registry || readers != 0 || !IsPinned()) {
 		return false;
 	}
-	// Without a temporary directory the block could never be evicted, and it would block its eviction queue.
+	// Without a temporary directory the block cannot be evicted: it would only slow its eviction queue down.
 	if (!block_manager.buffer_manager.HasTemporaryDirectory()) {
 		return false;
 	}
