@@ -8,16 +8,18 @@ CREATE TABLE t (id BIGINT, v BIGINT);
 statement ok
 CREATE UNIQUE INDEX keep_idx ON t(v);
 
+# the index builds scan the whole table: a small table keeps the inserts' probes a large part of each round, which a
+# concurrent DROP INDEX of a probed index overlaps
 concurrentloop i 0 2
 
-loop j 0 30
+loop j 0 20
 
 statement maybe
 CREATE UNIQUE INDEX idx_${i} ON t(id);
 ----
 
 statement maybe
-INSERT INTO t SELECT r + ${i} * 100000000 + ${j} * 1000000, r + ${i} * 100000000 + ${j} * 1000000 FROM range(300000) r(r);
+INSERT INTO t SELECT r + ${i} * 100000000 + ${j} * 1000000, r + ${i} * 100000000 + ${j} * 1000000 FROM range(150000) r(r);
 ----
 
 statement maybe

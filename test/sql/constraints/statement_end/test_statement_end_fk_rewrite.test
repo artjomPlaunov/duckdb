@@ -32,7 +32,7 @@ SELECT count(*), sum(tag) FROM p;
 ----
 3000	4504500
 
-# a permutation of the referenced keys within one chunk (across chunks needs the unique keys checked at the end)
+# a permutation of the referenced keys within one chunk
 statement ok
 UPDATE p SET id = CASE WHEN id % 2 = 0 THEN id - 1 ELSE id + 1 END WHERE id <= 1000;
 
@@ -76,6 +76,23 @@ DELETE FROM c WHERE pid = 6;
 
 statement ok
 MERGE INTO p USING (SELECT 6 AS id) s ON p.id = s.id WHEN MATCHED THEN DELETE;
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p);
+----
+0
+
+# a permutation of the referenced keys across chunks, which the per chunk checks of main reject
+statement ok
+INSERT INTO p VALUES (6, 6, [6]);
+
+statement ok
+UPDATE p SET id = 3001 - id;
+
+query II
+SELECT count(*), sum(id) FROM p;
+----
+3000	4501500
 
 query I
 SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p);
