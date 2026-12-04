@@ -11,7 +11,7 @@
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/storage/data_table.hpp"
-#include "duckdb/storage/foreign_key_check.hpp"
+#include "duckdb/storage/statement_constraint_state.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -44,10 +44,7 @@ public:
 		if (return_chunk) {
 			deleted_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 		}
-		auto statement_end = DataTable::GetStatementConstraintMode(context) == AppendConstraintMode::STATEMENT_END;
-		if (statement_end && StatementDeletedRows::IsReferenced(table)) {
-			referenced_rows = make_uniq<StatementDeletedRows>(context, table);
-		}
+		statement_state = StatementConstraintState::Create(context, table, true);
 	}
 
 	//! Protects deleted_rows and return_collection Combine()
@@ -61,15 +58,16 @@ public:
 	unique_ptr<RowIdDeduplicator> deleted_rows DUCKDB_GUARDED_BY(return_lock);
 	LocalAppendState delete_index_append_state;
 	bool has_unique_indexes;
-	//! The deleted rows that foreign keys reference, checked at the end of the statement
-	unique_ptr<StatementDeletedRows> referenced_rows;
+	//! The referenced keys checked at the end of the statement (nullptr: per chunk)
+	unique_ptr<StatementConstraintState> statement_state;
 };
 
 class DeleteLocalState : public LocalSinkState {
 public:
 	DeleteLocalState(ClientContext &context, TableCatalogEntry &table,
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints,
-	                 const vector<LogicalType> &return_types, bool return_chunk, bool collect_referenced_rows) {
+	                 const vector<LogicalType> &return_types, bool return_chunk,
+	                 optional_ptr<StatementConstraintState> statement_state) {
 		// For RETURNING: use operator's return types (may include virtual columns)
 		// For non-RETURNING with indexes: use table types for index updates
 		auto types = return_chunk ? return_types : table.GetTypes();
@@ -77,10 +75,7 @@ public:
 		delete_chunk.Initialize(Allocator::Get(context), types, initialize);
 
 		auto &storage = table.GetStorage();
-		if (collect_referenced_rows) {
-			referenced_rows = make_uniq<StatementDeletedRows>(context, table.Cast<DuckTableEntry>());
-		}
-		delete_state = storage.InitializeDelete(table, context, bound_constraints, referenced_rows.get());
+		delete_state = storage.InitializeDelete(table, context, bound_constraints, statement_state);
 
 		if (return_chunk) {
 			// Collect RETURNING rows per-thread, merge into global in Combine()
@@ -96,8 +91,6 @@ public:
 public:
 	DataChunk delete_chunk;
 	unique_ptr<TableDeleteState> delete_state;
-	//! The referenced rows this thread deleted, moved to the global state at Combine
-	unique_ptr<StatementDeletedRows> referenced_rows;
 	unique_ptr<ColumnDataCollection> return_collection;
 	unique_ptr<RowIdDeduplicator> deleted_rows;
 	//! Reusable selections for the global row_id pass (avoids allocation in Sink hot path)
@@ -254,8 +247,8 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 SinkCombineResultType PhysicalDelete::Combine(ExecutionContext &, OperatorSinkCombineInput &input) const {
 	auto &g_state = input.global_state.Cast<DeleteGlobalState>();
 	auto &l_state = input.local_state.Cast<DeleteLocalState>();
-	if (l_state.referenced_rows) {
-		g_state.referenced_rows->Combine(*l_state.referenced_rows);
+	if (g_state.statement_state) {
+		g_state.statement_state->Combine(*l_state.delete_state);
 	}
 	if (!return_chunk) {
 		return SinkCombineResultType::FINISHED;
@@ -276,7 +269,7 @@ unique_ptr<GlobalSinkState> PhysicalDelete::GetGlobalSinkState(ClientContext &co
 unique_ptr<LocalSinkState> PhysicalDelete::GetLocalSinkState(ExecutionContext &context) const {
 	auto &g_state = sink_state->Cast<DeleteGlobalState>();
 	return make_uniq<DeleteLocalState>(context.client, tableref, bound_constraints, GetTypes(), return_chunk,
-	                                   g_state.referenced_rows != nullptr);
+	                                   g_state.statement_state.get());
 }
 
 //===--------------------------------------------------------------------===//
@@ -313,22 +306,15 @@ public:
 
 unique_ptr<GlobalSourceState> PhysicalDelete::GetGlobalSourceState(ClientContext &context) const {
 	// the end of the statement: before any row is returned
-	if (merge_into) {
-		merge_into->VerifyStatementConstraints(context);
-	} else {
-		auto &g = sink_state->Cast<DeleteGlobalState>();
-		table.VerifyStatementConstraints(context, g.referenced_rows.get());
-	}
+	auto &g = sink_state->Cast<DeleteGlobalState>();
+	PhysicalMergeInto::VerifyStatementState(context, merge_into, g.statement_state.get());
 	return make_uniq<DeleteSourceState>(*this);
 }
 
 SinkFinalizeType PhysicalDelete::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                           OperatorSinkFinalizeInput &input) const {
 	auto &g = input.global_state.Cast<DeleteGlobalState>();
-	if (merge_into && g.referenced_rows) {
-		// the merge into verifies the statement: it runs after the actions have finished
-		merge_into->AddDeletedRows(std::move(g.referenced_rows));
-	}
+	PhysicalMergeInto::FinalizeStatementState(merge_into, g.statement_state.get());
 	return SinkFinalizeType::READY;
 }
 

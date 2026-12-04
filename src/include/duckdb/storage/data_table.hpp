@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/enums/append_constraint_mode.hpp"
 #include "duckdb/common/enums/column_segment_info_scan_type.hpp"
 #include "duckdb/common/enums/constraint_check_mode.hpp"
 #include "duckdb/common/unique_ptr.hpp"
@@ -59,8 +58,7 @@ struct ColumnSegmentInfo;
 struct ColumnSegmentInfoScanState;
 struct DataTableInfo;
 struct LocalAppendState;
-enum class AppendConstraintMode : uint8_t;
-class StatementDeletedRows;
+class StatementConstraintState;
 struct ParallelTableScanState;
 struct TableAppendState;
 class CommitDropState;
@@ -131,10 +129,10 @@ public:
 	//! Returns true, if the transaction can fetch the row ID.
 	bool CanFetch(TransactionData transaction, const row_t row_id);
 
-	//! Initializes appending to transaction-local storage
+	//! Initializes appending to transaction-local storage; with a statement state, the keys are checked at its end
 	void InitializeLocalAppend(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
 	                           const vector<unique_ptr<BoundConstraint>> &bound_constraints,
-	                           AppendConstraintMode constraint_mode = AppendConstraintMode::PER_CHUNK);
+	                           optional_ptr<StatementConstraintState> statement_state);
 	//! Initializes only the delete-indexes of the transaction-local storage
 	void InitializeLocalStorage(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
 	                            const vector<unique_ptr<BoundConstraint>> &bound_constraints);
@@ -146,11 +144,11 @@ public:
 	//! Append a chunk to the transaction-local storage of this table and update the delete indexes.
 	void LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, Vector &row_ids,
-	                 DataChunk &delete_chunk, AppendConstraintMode constraint_mode = AppendConstraintMode::PER_CHUNK);
+	                 DataChunk &delete_chunk, optional_ptr<StatementConstraintState> statement_state);
 	//! Appends to the transaction-local storage of this table
 	void LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
-	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool unsafe = false,
-	                 AppendConstraintMode constraint_mode = AppendConstraintMode::PER_CHUNK);
+	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool unsafe,
+	                 optional_ptr<StatementConstraintState> statement_state);
 	//! Append a chunk to the transaction-local storage of this table.
 	void LocalWALAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
 	                    const vector<unique_ptr<BoundConstraint>> &bound_constraints);
@@ -158,14 +156,12 @@ public:
 	void LocalAppend(DuckTableEntry &table, ClientContext &context, ColumnDataCollection &collection,
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints,
 	                 optional_ptr<const vector<LogicalIndex>> column_ids,
-	                 AppendConstraintMode constraint_mode = AppendConstraintMode::PER_CHUNK);
-	//! The constraint mode of a statement: per chunk if connections share the transaction (they see the rows at once)
-	static AppendConstraintMode GetStatementConstraintMode(ClientContext &context);
-	//! Verifies the end-of-statement constraints of the rows the statement appended and the referenced rows it deleted
-	void VerifyStatementConstraints(ClientContext &context, optional_ptr<StatementDeletedRows> deleted_rows = nullptr);
+	                 optional_ptr<StatementConstraintState> statement_state);
+	//! Verifies the keys of the rows that an operator appended and the referenced rows it deleted, at its end
+	void VerifyStatementConstraints(ClientContext &context, StatementConstraintState &state);
 	//! Merge a row group collection into the transaction-local storage
 	void LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection,
-	                AppendConstraintMode constraint_mode);
+	                optional_ptr<StatementConstraintState> statement_state);
 	//! Create an optimistic row group collection for this table. Used for optimistically writing parallel appends.
 	//! Returns the index into the optimistic_collections vector for newly created collection.
 	PhysicalIndex CreateOptimisticCollection(ClientContext &context, unique_ptr<OptimisticWriteCollection> collection);
@@ -176,10 +172,10 @@ public:
 	//! Returns the optimistic writer of the corresponding local table.
 	OptimisticDataWriter &GetOptimisticWriter(ClientContext &context);
 
-	//! Initializes a delete; the referenced rows it deletes are added to deleted_rows (else checked per chunk)
+	//! Initializes a delete; with a statement state, the referenced keys are checked at its end (else per chunk)
 	unique_ptr<TableDeleteState> InitializeDelete(TableCatalogEntry &table, ClientContext &context,
 	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints,
-	                                              optional_ptr<StatementDeletedRows> deleted_rows = nullptr);
+	                                              optional_ptr<StatementConstraintState> statement_state);
 	//! Delete the entries with the specified row identifier from the table
 	idx_t Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry, Vector &row_ids,
 	             idx_t count);
@@ -286,10 +282,10 @@ public:
 	unique_ptr<ConstraintState> InitializeConstraintState(TableCatalogEntry &table,
 	                                                      const vector<unique_ptr<BoundConstraint>> &bound_constraints);
 	//! Verify constraints with a chunk from the Append containing all columns of the table
-	//! With a conflict manager, or in the per-chunk mode, the unique keys are probed in the table's indexes as well
+	//! Without a statement state, the unique keys are probed in the table's indexes as well
 	void VerifyAppendConstraints(ConstraintState &constraint_state, ClientContext &context, DataChunk &chunk,
 	                             optional_ptr<LocalTableStorage> local_storage, optional_ptr<ConflictManager> manager,
-	                             AppendConstraintMode constraint_mode = AppendConstraintMode::PER_CHUNK);
+	                             optional_ptr<StatementConstraintState> statement_state);
 	//! Verify the NOT NULL and CHECK constraints of a chunk from the Update containing only the specified column_ids
 	void VerifyUpdateConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
 	                             const vector<PhysicalIndex> &column_ids);

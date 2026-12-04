@@ -326,27 +326,6 @@ unique_ptr<StorageLockKey> LocalTableStorage::LockShared() {
 	return key;
 }
 
-void LocalTableStorage::AddUnindexedRows(const StorageLockKey &append_key, row_t start, idx_t count) {
-	D_ASSERT(append_key.GetType() == StorageLockType::EXCLUSIVE);
-	if (count == 0) {
-		return;
-	}
-	auto end = start + NumericCast<row_t>(count);
-	if (!unindexed_rows.empty() && unindexed_rows.back().second == start) {
-		unindexed_rows.back().second = end;
-		return;
-	}
-	unindexed_rows.emplace_back(start, end);
-}
-
-LocalRowRanges LocalTableStorage::TakeUnindexedRows(const StorageLockKey &append_key) {
-	D_ASSERT(append_key.GetType() == StorageLockType::EXCLUSIVE);
-	LocalRowRanges result;
-	std::swap(result, unindexed_rows);
-	D_ASSERT(std::is_sorted(result.begin(), result.end()));
-	return result;
-}
-
 void LocalTableStorage::ScanRows(Context &context, DuckTransaction &transaction, const StorageLockKey &flush_key,
                                  const LocalRowRanges &ranges, const vector<StorageIndex> &columns,
                                  const std::function<void(DataChunk &rows)> &callback) {
@@ -644,16 +623,16 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 	auto offset = NumericCast<idx_t>(MAX_ROW_ID) + storage->GetCollection().GetNextRowId();
 	idx_t base_id = offset + state.append_state.total_append_count;
 
-	if (state.constraint_mode == AppendConstraintMode::PER_CHUNK && !storage->GetAppendIndexes().Empty()) {
+	if (!state.statement_state && !storage->GetAppendIndexes().Empty()) {
 		auto error =
 		    storage->GetAppendIndexes().Append(storage->GetDeleteIndexes(), table_chunk, NumericCast<row_t>(base_id),
 		                                       storage->index_append_mode, optional_idx());
 		if (error.HasError()) {
 			error.Throw();
 		}
-	} else if (state.constraint_mode == AppendConstraintMode::STATEMENT_END) {
+	} else if (state.statement_state) {
 		// at the end of the statement, DataTable::VerifyStatementConstraints checks and indexes the rows
-		storage->AddUnindexedRows(*state.append_lock, NumericCast<row_t>(base_id), table_chunk.size());
+		state.statement_state->AddNewRows(NumericCast<row_t>(base_id), table_chunk.size());
 	}
 
 	// Append the chunk to the local storage.
@@ -670,17 +649,14 @@ void LocalStorage::FinalizeAppend(LocalAppendState &state) {
 	state.append_lock.reset();
 }
 
-void LocalStorage::MarkMissingParentKeys(Context &context, DataTable &table) {
-	table_manager.GetOrCreateStorage(context, table)->missing_parent_keys = true;
-}
-
 void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry &table_entry,
-                              OptimisticWriteCollection &collection, AppendConstraintMode constraint_mode) {
+                              OptimisticWriteCollection &collection,
+                              optional_ptr<StatementConstraintState> statement_state) {
 	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
 	auto &storage = *storage_ptr;
 	auto append_lock = storage.LockAppend();
 	storage.table_entry = &table_entry;
-	if (constraint_mode == AppendConstraintMode::PER_CHUNK && !storage.GetAppendIndexes().Empty()) {
+	if (!statement_state && !storage.GetAppendIndexes().Empty()) {
 		// append data to indexes if required
 		row_t base_id = MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId());
 		auto error = storage.AppendToIndexes(transaction, *collection.collection, storage.GetAppendIndexes(),
@@ -688,10 +664,10 @@ void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry
 		if (error.HasError()) {
 			error.Throw();
 		}
-	} else if (constraint_mode == AppendConstraintMode::STATEMENT_END) {
+	} else if (statement_state) {
 		// at the end of the statement, DataTable::VerifyStatementConstraints checks and indexes the rows
-		storage.AddUnindexedRows(*append_lock, MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId()),
-		                         collection.collection->GetTotalRows());
+		statement_state->AddNewRows(MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId()),
+		                            collection.collection->GetTotalRows());
 	}
 	auto &target = storage.GetPrimaryCollection();
 	target.MergeStorage(collection);
@@ -886,8 +862,6 @@ void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> com
 	for (auto &entry : table_storage) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
-		// every statement checked and indexed its rows at its end
-		D_ASSERT(!storage->HasUnindexedRows());
 		Flush(context, storage->table_ref, *storage, commit_state);
 		entry.second.reset();
 	}

@@ -30,6 +30,7 @@
 #include "duckdb/storage/checkpoint/pending_publication.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
 #include "duckdb/storage/foreign_key_check.hpp"
+#include "duckdb/storage/statement_constraint_state.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
@@ -932,9 +933,9 @@ void DataTable::VerifyNewConstraint(ClientContext &context, LocalStorage &local_
 
 void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, ClientContext &context, DataChunk &chunk,
                                         optional_ptr<LocalTableStorage> storage, optional_ptr<ConflictManager> manager,
-                                        AppendConstraintMode constraint_mode) {
+                                        optional_ptr<StatementConstraintState> statement_state) {
 	// conflicts are resolved per chunk
-	D_ASSERT(!manager || constraint_mode == AppendConstraintMode::PER_CHUNK);
+	D_ASSERT(!manager || !statement_state);
 	auto &table = constraint_state.table;
 	if (table.HasGeneratedColumns()) {
 		// Verify the generated columns against the inserted values.
@@ -953,7 +954,7 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		}
 	}
 
-	if (constraint_mode == AppendConstraintMode::PER_CHUNK && HasUniqueIndexes()) {
+	if (!statement_state && HasUniqueIndexes()) {
 		info->indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager);
 	}
 
@@ -985,14 +986,15 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 			if (!info.IsAppendConstraint()) {
 				break;
 			}
-			if (constraint_mode == AppendConstraintMode::PER_CHUNK) {
+			if (!statement_state) {
 				VerifyAppendForeignKeyConstraint(storage, bound_foreign_key, context, chunk);
 				break;
 			}
-			// the statement changes no other table: its parents are final; a miss is reported in row order at the end
+			// this DML operator modifies only its target table: a miss is final, and is reported in row order at the
+			// end
 			if (info.type != ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE &&
 			    ForeignKeyCheck::HasMissingParentKeys(context, table.Cast<DuckTableEntry>(), info, chunk)) {
-				LocalStorage::Get(context, db).MarkMissingParentKeys(context.GetContext(), *this);
+				statement_state->missing_parent_keys = true;
 			}
 			break;
 		}
@@ -1023,7 +1025,7 @@ string DataTable::TableModification() const {
 
 void DataTable::InitializeLocalAppend(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
                                       const vector<unique_ptr<BoundConstraint>> &bound_constraints,
-                                      AppendConstraintMode constraint_mode) {
+                                      optional_ptr<StatementConstraintState> statement_state) {
 	if (!IsMainTable()) {
 		throw TransactionException("Transaction conflict: attempting to insert into table %s but it has been %s by "
 		                           "a different transaction",
@@ -1032,7 +1034,7 @@ void DataTable::InitializeLocalAppend(LocalAppendState &state, DuckTableEntry &t
 	auto &local_storage = LocalStorage::Get(context, db);
 	local_storage.InitializeAppend(context.GetContext(), state, *this, table);
 	state.constraint_state = InitializeConstraintState(table, bound_constraints);
-	state.constraint_mode = constraint_mode;
+	state.statement_state = statement_state;
 }
 
 void DataTable::InitializeLocalStorage(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
@@ -1066,7 +1068,7 @@ void DataTable::LocalAppend(LocalAppendState &state, DuckTableEntry &table_entry
 	// This happens only for the global indexes.
 	if (!unsafe) {
 		auto &constraint_state = *state.constraint_state;
-		VerifyAppendConstraints(constraint_state, context, chunk, *state.storage, nullptr, state.constraint_mode);
+		VerifyAppendConstraints(constraint_state, context, chunk, *state.storage, nullptr, state.statement_state);
 	}
 
 	// Append to the transaction-local data.
@@ -1075,9 +1077,9 @@ void DataTable::LocalAppend(LocalAppendState &state, DuckTableEntry &table_entry
 
 void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
                             const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool unsafe,
-                            AppendConstraintMode constraint_mode) {
+                            optional_ptr<StatementConstraintState> statement_state) {
 	LocalAppendState append_state;
-	InitializeLocalAppend(append_state, table, context, bound_constraints, constraint_mode);
+	InitializeLocalAppend(append_state, table, context, bound_constraints, statement_state);
 	LocalAppend(append_state, table, context, chunk, unsafe);
 	FinalizeLocalAppend(append_state);
 }
@@ -1109,16 +1111,16 @@ OptimisticDataWriter &DataTable::GetOptimisticWriter(ClientContext &context) {
 }
 
 void DataTable::LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection,
-                           AppendConstraintMode constraint_mode) {
+                           optional_ptr<StatementConstraintState> statement_state) {
 	auto &local_storage = LocalStorage::Get(context, db);
-	local_storage.LocalMerge(context.GetContext(), *this, table_entry, collection, constraint_mode);
+	local_storage.LocalMerge(context.GetContext(), *this, table_entry, collection, statement_state);
 }
 
 void DataTable::LocalWALAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
                                const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
 	LocalAppendState append_state;
 	auto &storage = table.GetStorage();
-	storage.InitializeLocalAppend(append_state, table, context, bound_constraints, AppendConstraintMode::PER_CHUNK);
+	storage.InitializeLocalAppend(append_state, table, context, bound_constraints, nullptr);
 
 	storage.LocalAppend(append_state, table, context, chunk, true);
 	append_state.storage->index_append_mode = IndexAppendMode::INSERT_DUPLICATES;
@@ -1127,10 +1129,10 @@ void DataTable::LocalWALAppend(DuckTableEntry &table, ClientContext &context, Da
 
 void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
                             const vector<unique_ptr<BoundConstraint>> &bound_constraints, Vector &row_ids,
-                            DataChunk &delete_chunk, AppendConstraintMode constraint_mode) {
+                            DataChunk &delete_chunk, optional_ptr<StatementConstraintState> statement_state) {
 	LocalAppendState append_state;
 	auto &storage = table.GetStorage();
-	storage.InitializeLocalAppend(append_state, table, context, bound_constraints, constraint_mode);
+	storage.InitializeLocalAppend(append_state, table, context, bound_constraints, statement_state);
 	append_state.storage->AppendToDeleteIndexes(row_ids, delete_chunk);
 
 	storage.LocalAppend(append_state, table, context, chunk, false);
@@ -1139,10 +1141,11 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataC
 
 void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, ColumnDataCollection &collection,
                             const vector<unique_ptr<BoundConstraint>> &bound_constraints,
-                            optional_ptr<const vector<LogicalIndex>> column_ids, AppendConstraintMode constraint_mode) {
+                            optional_ptr<const vector<LogicalIndex>> column_ids,
+                            optional_ptr<StatementConstraintState> statement_state) {
 	LocalAppendState append_state;
 	auto &storage = table.GetStorage();
-	storage.InitializeLocalAppend(append_state, table, context, bound_constraints, constraint_mode);
+	storage.InitializeLocalAppend(append_state, table, context, bound_constraints, statement_state);
 
 	if (!column_ids || column_ids->empty()) {
 		for (auto &chunk : collection.Chunks()) {
@@ -1195,25 +1198,22 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, Colum
 	storage.FinalizeLocalAppend(append_state);
 }
 
-AppendConstraintMode DataTable::GetStatementConstraintMode(ClientContext &context) {
-	return context.transaction.IsInSharedTransaction() ? AppendConstraintMode::PER_CHUNK
-	                                                   : AppendConstraintMode::STATEMENT_END;
-}
-
-void DataTable::VerifyStatementConstraints(ClientContext &context, optional_ptr<StatementDeletedRows> deleted_rows) {
+void DataTable::VerifyStatementConstraints(ClientContext &context, StatementConstraintState &state) {
+	auto new_rows = state.TakeNewRows();
+	bool missing_parent_keys = state.missing_parent_keys.exchange(false);
+	auto deleted_rows = state.deleted_rows.get();
+	if (new_rows.empty() && !deleted_rows) {
+		return;
+	}
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto storage = transaction.GetLocalStorage().GetStorage(*this);
-	LocalRowRanges new_rows;
-	bool missing_parent_keys = false;
 	ErrorData unique_error;
 	if (storage) {
 		auto append_key = storage->LockAppend();
-		new_rows = storage->TakeUnindexedRows(*append_key);
-		missing_parent_keys = storage->missing_parent_keys.exchange(false);
 		// the unique check fills the local unique indexes first: both foreign key sides read the own rows there
 		unique_error = VerifyStatementUniqueKeys(context, *storage, new_rows);
 	}
-	// main's precedence: the referenced keys the statement removed, its unique keys, then the keys it references
+	// the error that is reported: a removed referenced key first, then a unique key, then a missing parent key
 	if (deleted_rows) {
 		ForeignKeyCheck::VerifyRemovedKeys(context, *deleted_rows);
 	}
@@ -1264,7 +1264,7 @@ ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTabl
 		rows.CheckCardinality(count);
 		auto &row_ids = scanned.data.back();
 
-		// as per chunk on main: the conflicts with committed rows first, then the ones with the own rows
+		// as a per-chunk check: the conflicts with committed rows first, then the ones with the own rows
 		if (probe_shared && !first_error.HasError()) {
 			// locked per chunk: an index created meanwhile is checked by the commit, not on unscanned columns
 			try {
@@ -1564,14 +1564,17 @@ void DataTable::VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage,
 
 unique_ptr<TableDeleteState> DataTable::InitializeDelete(TableCatalogEntry &table, ClientContext &context,
                                                          const vector<unique_ptr<BoundConstraint>> &bound_constraints,
-                                                         optional_ptr<StatementDeletedRows> deleted_rows) {
+                                                         optional_ptr<StatementConstraintState> statement_state) {
 	// Bind all indexes.
 	info->BindIndexes(context);
 
 	auto binder = Binder::CreateBinder(context);
 	vector<LogicalType> types;
 	auto result = make_uniq<TableDeleteState>();
-	result->deleted_rows = deleted_rows;
+	result->statement_state = statement_state;
+	if (statement_state && statement_state->deleted_rows) {
+		result->deleted_rows = make_uniq<StatementDeletedRows>(context, statement_state->table);
+	}
 	result->has_delete_constraints = TableHasDeleteConstraints(table);
 	if (result->has_delete_constraints) {
 		// initialize the chunk if there are any constraints to verify

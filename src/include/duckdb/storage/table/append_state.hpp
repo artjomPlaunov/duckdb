@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/enums/append_constraint_mode.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/function/compression_function.hpp"
@@ -23,6 +22,7 @@ class Context;
 class DataTable;
 class LocalTableStorage;
 class RowGroup;
+class StatementConstraintState;
 class UpdateSegment;
 class TableCatalogEntry;
 template <class T>
@@ -128,7 +128,8 @@ struct ConstraintState {
 
 struct LocalAppendState {
 	TableAppendState append_state;
-	AppendConstraintMode constraint_mode = AppendConstraintMode::PER_CHUNK;
+	//! The keys are checked and indexed at the end of the statement of this state's operator (else per chunk)
+	optional_ptr<StatementConstraintState> statement_state;
 	//! Keeps the storage alive: an ALTER of another connection can replace it in the local storage
 	shared_ptr<LocalTableStorage> storage;
 	//! The context of the operation that appends (the local storage can outlive the connection that created it)

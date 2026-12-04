@@ -27,6 +27,7 @@ add_library_unity(
   object_cache.cpp
   storage_manager.cpp
   standard_buffer_manager.cpp
+  statement_constraint_state.cpp
   temporary_file_manager.cpp
   table_index_list.cpp
   write_ahead_log.cpp

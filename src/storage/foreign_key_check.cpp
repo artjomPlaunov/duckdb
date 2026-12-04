@@ -451,7 +451,7 @@ void StatementDeletedRows::AddRows(ClientContext &context, DataChunk &keys) {
 		rows.Append(keys);
 		return;
 	}
-	// the statement changes no child table: whether a live child references a key is final
+	// this DML operator modifies only its target table: whether a live child references a key is final
 	auto &transaction = DuckTransaction::Get(context, table.ParentCatalog());
 	auto check = CreateRemovedKeyCheck(context, transaction, table, key_columns);
 	SelectionVector sel(STANDARD_VECTOR_SIZE);

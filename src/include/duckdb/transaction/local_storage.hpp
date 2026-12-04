@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/enums/append_constraint_mode.hpp"
 #include "duckdb/storage/table/table_index_list.hpp"
 #include "duckdb/storage/optimistic_data_writer.hpp"
 #include "duckdb/storage/storage_lock.hpp"
@@ -31,6 +30,7 @@ class DuckTransaction;
 class Expression;
 class ExpressionExecutor;
 class RowGroupCollection;
+class StatementConstraintState;
 class StorageCommitState;
 class Transaction;
 class Vector;
@@ -93,8 +93,6 @@ public:
 
 	//! Whether or not the storage was dropped
 	atomic<bool> is_dropped {false};
-	//! Whether a statement appended a child key without a parent, checked in row order at the end of the statement
-	atomic<bool> missing_parent_keys {false};
 	//! Whether an ALTER of a connection sharing the transaction replaced the storage by the one of the new table
 	atomic<bool> replaced_by_alter {false};
 
@@ -154,14 +152,6 @@ public:
 	TableIndexList &GetDeleteIndexes() const {
 		return indexes->delete_indexes;
 	}
-	//! Records appended rows [start, start + count) that are checked and indexed at the end of the statement
-	void AddUnindexedRows(const StorageLockKey &append_key, row_t start, idx_t count);
-	//! Takes the recorded rows, in row order
-	LocalRowRanges TakeUnindexedRows(const StorageLockKey &append_key);
-	//! Whether rows wait for the end of their statement (at commit, where no statement appends)
-	bool HasUnindexedRows() const {
-		return !unindexed_rows.empty();
-	}
 	//! Scans the columns followed by the row id of the live rows in the ranges, in row order
 	void ScanRows(Context &context, DuckTransaction &transaction, const StorageLockKey &flush_key,
 	              const LocalRowRanges &ranges, const vector<StorageIndex> &columns,
@@ -171,8 +161,6 @@ private:
 	//! The transaction-local indexes, shared with the storage of the next version of the table after an ALTER
 	shared_ptr<LocalStorageIndexes> indexes;
 	mutex collections_lock;
-	//! The appended rows not checked and indexed yet (not contiguous: connections sharing the transaction append)
-	LocalRowRanges unindexed_rows;
 };
 
 class LocalTableManager {
@@ -233,7 +221,7 @@ public:
 	static void FinalizeAppend(LocalAppendState &state);
 	//! Merge a row group collection into the transaction-local storage
 	void LocalMerge(Context &context, DataTable &table, DuckTableEntry &table_entry,
-	                OptimisticWriteCollection &collection, AppendConstraintMode constraint_mode);
+	                OptimisticWriteCollection &collection, optional_ptr<StatementConstraintState> statement_state);
 	//! Create an optimistic row group collection for this table.
 	//! Returns the index into the optimistic_collections vector for newly created collection.
 	PhysicalIndex CreateOptimisticCollection(Context &context, DataTable &table,
@@ -279,8 +267,6 @@ public:
 	bool CanFetch(DataTable &table, const row_t row_id);
 	TableIndexList &GetIndexes(Context &context, DataTable &table);
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table);
-	//! Marks that a statement appended a child key without a parent to the table
-	void MarkMissingParentKeys(Context &context, DataTable &table);
 	//! The storages of the tables the transaction changed
 	vector<shared_ptr<LocalTableStorage>> GetStorages() const;
 
