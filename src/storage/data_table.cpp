@@ -15,7 +15,6 @@
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -1064,8 +1063,8 @@ void DataTable::LocalAppend(LocalAppendState &state, DuckTableEntry &table_entry
 }
 
 void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
-                            const vector<unique_ptr<BoundConstraint>> &bound_constraints,
-                            AppendConstraintMode constraint_mode, bool unsafe) {
+                            const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool unsafe,
+                            AppendConstraintMode constraint_mode) {
 	LocalAppendState append_state;
 	InitializeLocalAppend(append_state, table, context, bound_constraints, constraint_mode);
 	LocalAppend(append_state, table, context, chunk, unsafe);
@@ -1209,21 +1208,6 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_l
 		return;
 	}
 
-	// the indexes that TableIndexList::VerifyUniqueIndexes probes, copied: the scan must not hold the list lock
-	vector<shared_ptr<IndexEntry>> unique_entries;
-	for (auto entry : info->indexes.IndexEntries()) {
-		if (entry->IsUnique() && !entry->IsDeferred() && entry->GetIndexType() == ART::TYPE_NAME) {
-			unique_entries.push_back(std::move(entry));
-		}
-	}
-	if (unique_entries.empty()) {
-		return;
-	}
-	vector<shared_ptr<IndexEntry>> delete_entries;
-	for (auto &entry : unique_entries) {
-		delete_entries.push_back(storage->GetDeleteIndexes().FindEntry(*entry));
-	}
-
 	// scan the key columns and the row ids of the statement's rows, in row order
 	auto key_columns = info->indexes.GetUniqueIndexColumns();
 	vector<StorageIndex> column_ids(key_columns.begin(), key_columns.end());
@@ -1275,9 +1259,8 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_l
 			rows.data[column_ids[i].GetPrimaryIndex()].Reference(scan_chunk.data[i]);
 		}
 		rows.CheckCardinality(count);
-		for (idx_t i = 0; i < unique_entries.size(); i++) {
-			unique_entries[i]->VerifyAppend(delete_entries[i], rows, nullptr);
-		}
+		// the index list is locked per chunk only: a concurrent DROP INDEX retires its entry under that lock
+		info->indexes.VerifyUniqueIndexes(&storage->GetDeleteIndexes(), rows, nullptr);
 	}
 }
 
