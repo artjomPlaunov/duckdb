@@ -1,0 +1,42 @@
+# name: test/sql/index/art/eviction/test_art_evict_no_temp_directory.test
+# description: Without a temporary directory index buffers cannot be evicted, and they keep their pins
+# group: [eviction]
+
+require skip_reload
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_no_temp_directory.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+USE db;
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET temp_directory = '';
+
+statement ok
+CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
+
+statement ok
+CREATE TABLE t (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO t SELECT key(range) FROM range(10000);
+
+statement ok
+SET memory_limit = '4MB';
+
+statement error
+INSERT INTO t SELECT key(range) FROM range(10000, 60000);
+----
+<REGEX>:.*(could not allocate|failed to pin) block.*
+
+query I
+SELECT temporary_storage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+0

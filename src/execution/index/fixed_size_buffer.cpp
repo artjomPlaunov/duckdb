@@ -38,6 +38,8 @@ FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_t
 	// Zero-initialize the buffer as it might get serialized to storage.
 	auto block_size = block_manager.GetBlockSize();
 	memset(buffer_handle.GetDataMutable(), 0, block_size);
+	// Once registered, the pin can be released at any time.
+	RegisterPin();
 }
 
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
@@ -48,6 +50,7 @@ FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segmen
 	buffer_handle = block_manager.buffer_manager.Pin(block_handle);
 	D_ASSERT(buffer_handle.IsValid());
 	loaded = true;
+	RegisterPin();
 }
 
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
@@ -60,6 +63,10 @@ FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segmen
 }
 
 FixedSizeBuffer::~FixedSizeBuffer() {
+	if (idle_pin_registry) {
+		// The registry must not reach the buffer anymore.
+		idle_pin_registry->Unregister(*this);
+	}
 	lock_guard<mutex> l(lock);
 	D_ASSERT(readers == 0);
 
@@ -94,25 +101,45 @@ data_ptr_t FixedSizeBuffer::GetDeprecated(const bool dirty_p) {
 
 void FixedSizeBuffer::Pin() {
 	D_ASSERT(!IsPinned());
+	// Pinning reserves memory, which can make the registry try the lock of every registered buffer. The caller
+	// holds the lock of this one.
+	D_ASSERT(!idle_pin_registry || !idle_pin_registry->IsRegistered(*this));
 	if (!loaded) {
 		LoadFromDisk();
-		return;
+	} else {
+		// The buffer released its pin: pin the transient block again, reading it back, if it was evicted.
+		buffer_handle = block_manager.buffer_manager.Pin(block_handle);
+		D_ASSERT(buffer_handle.IsValid());
 	}
-	// The buffer released its pin: pin the transient block again, reading it back, if it was evicted.
-	buffer_handle = block_manager.buffer_manager.Pin(block_handle);
-	D_ASSERT(buffer_handle.IsValid());
+	RegisterPin();
 }
 
-void FixedSizeBuffer::ReleaseIdlePin() {
+void FixedSizeBuffer::RegisterPin() {
+	if (idle_pin_registry) {
+		idle_pin_registry->Register(*this);
+	}
+}
+
+bool FixedSizeBuffer::ReleaseIdlePin() {
 	if (!idle_pin_registry || readers != 0 || !IsPinned()) {
-		return;
+		return false;
 	}
 	// Without a temporary directory the block could never be evicted, and it would block its eviction queue.
 	if (!block_manager.buffer_manager.HasTemporaryDirectory()) {
-		return;
+		return false;
 	}
 	D_ASSERT(loaded);
 	buffer_handle.Destroy();
+	return true;
+}
+
+bool FixedSizeBuffer::TryReleaseIdlePin() {
+	// A segment handle that is pinning the buffer holds the lock: the buffer is in use.
+	unique_lock<mutex> l(lock, std::try_to_lock);
+	if (!l.owns_lock()) {
+		return false;
+	}
+	return ReleaseIdlePin();
 }
 
 void FixedSizeBuffer::DisownBlock() {

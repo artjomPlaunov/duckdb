@@ -1032,11 +1032,12 @@ struct DebugIndexBufferReleaseSetting {
 	using RETURN_TYPE = IdlePinRelease;
 	static constexpr const char *Name = "debug_index_buffer_release";
 	static constexpr const char *Description =
-	    "When ART index buffers release the pins on their memory, so that it can be evicted (NEVER or WHEN_IDLE).";
+	    "When ART index buffers release the pins on their memory, so that it can be evicted (ON_MEMORY_PRESSURE, "
+	    "WHEN_IDLE, BEFORE_EVERY_RESERVATION or NEVER).";
 	static constexpr const char *InputType = "VARCHAR";
 	static constexpr bool IsDebug = true;
 	static constexpr bool IsDeprecated = false;
-	static constexpr const char *DefaultValue = "NEVER";
+	static constexpr const char *DefaultValue = "ON_MEMORY_PRESSURE";
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 	static void OnSet(SettingCallbackInfo &info, Value &input);

@@ -32,7 +32,7 @@ enum class FixedSizeBufferPin : uint8_t {
 //! in memory, and it only serializes dirty and non-written buffers to disk during serialization.
 //! A buffer is either not loaded (its data is in its on-disk block), or loaded into a transient block, which it
 //! holds pinned or, with FixedSizeBufferPin::RELEASABLE, has released until the next segment handle pins it again.
-class FixedSizeBuffer : public BlockPackable {
+class FixedSizeBuffer : public BlockPackable, public IdlePinHolder {
 	friend class FixedSizeAllocator;
 	friend class SegmentHandle;
 
@@ -82,8 +82,13 @@ private:
 	}
 	//! Pins the memory of the buffer, loading it from disk first, if it is not loaded. Requires the lock.
 	void Pin();
-	//! Releases the pin, if it is releasable and no segment handle uses the buffer. Requires the lock.
-	void ReleaseIdlePin();
+	//! Releases the pin, if it is releasable and no segment handle uses the buffer, and returns whether it did.
+	//! Requires the lock.
+	bool ReleaseIdlePin();
+	//! Releases the idle pin for the buffer pool, unless the buffer is in use.
+	bool TryReleaseIdlePin() override;
+	//! Registers the pin of a buffer with a releasable pin.
+	void RegisterPin();
 	//! Removes a segment handle from the readers, and releases the pin, if that left it idle and due for release.
 	void RemoveReader() noexcept {
 		if (--readers != 0 || !idle_pin_registry) {
@@ -93,7 +98,9 @@ private:
 			return;
 		}
 		lock_guard<mutex> l(lock);
-		ReleaseIdlePin();
+		if (ReleaseIdlePin()) {
+			idle_pin_registry->Unregister(*this);
+		}
 	}
 
 	//! Returns true, if the block is on-disk

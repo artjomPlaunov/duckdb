@@ -1,0 +1,113 @@
+# name: test/sql/index/art/eviction/test_art_evict_release_setting.test
+# description: The values of debug_index_buffer_release
+# group: [eviction]
+
+require skip_reload
+
+load {TEST_DIR}/art_evict_release_setting.db
+
+query I
+SELECT current_setting('debug_index_buffer_release');
+----
+ON_MEMORY_PRESSURE
+
+statement error
+SET debug_index_buffer_release = 'sometimes';
+----
+<REGEX>:.*IdlePinRelease.*
+
+statement error
+SET debug_index_buffer_release = NULL;
+----
+cannot be NULL
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_release_setting_16kb.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 1000000;
+
+statement ok
+SET memory_limit = '4MB';
+
+# Every releasing mode builds and reads an index larger than the memory limit.
+foreach release ON_MEMORY_PRESSURE WHEN_IDLE BEFORE_EVERY_RESERVATION on_memory_pressure
+
+statement ok
+SET debug_index_buffer_release = '{release}';
+
+statement ok
+CREATE TABLE db.t (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO db.t SELECT key(range) FROM range(40000);
+
+query I
+SELECT temporary_storage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true
+
+query I
+SELECT count(*) FROM db.t WHERE k >= key(0);
+----
+40000
+
+statement ok
+DROP TABLE db.t;
+
+endloop
+
+# The setting survives a restart.
+statement ok
+SET debug_index_buffer_release = 'NEVER';
+
+restart
+
+query I
+SELECT current_setting('debug_index_buffer_release');
+----
+NEVER
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_release_setting_16kb.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
+
+statement ok
+SET memory_limit = '4MB';
+
+statement ok
+CREATE TABLE db.t (k VARCHAR PRIMARY KEY);
+
+# NEVER keeps every pin: the index has to fit into the memory limit.
+statement error
+INSERT INTO db.t SELECT key(range) FROM range(40000);
+----
+<REGEX>:.*(could not allocate|failed to pin) block.*
+
+statement ok
+RESET debug_index_buffer_release;
+
+query I
+SELECT current_setting('debug_index_buffer_release');
+----
+ON_MEMORY_PRESSURE

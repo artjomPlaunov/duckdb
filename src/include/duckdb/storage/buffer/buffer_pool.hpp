@@ -103,6 +103,11 @@ protected:
 	                                           idx_t extra_memory, idx_t memory_limit,
 	                                           unique_ptr<FileBuffer> *buffer = nullptr);
 
+	//! EvictBlocks for a request that fails without the memory: when there is nothing left to evict, the holders
+	//! of idle pins release them, which makes their memory evictable.
+	EvictionResult EvictBlocksAndIdlePins(Context &context, MemoryTag tag, idx_t extra_memory, idx_t memory_limit,
+	                                      unique_ptr<FileBuffer> *buffer = nullptr);
+
 	//! Evict object cache entries if needed.
 	EvictionResult EvictObjectCacheEntries(MemoryTag tag, idx_t extra_memory, idx_t memory_limit);
 	//! Flush bulk allocations and accumulated fallback frees using the remaining headroom.
@@ -122,6 +127,8 @@ protected:
 	//! Increments the dead nodes for the queue with specified type
 	void IncrementDeadNodes(const BlockMemory &memory);
 
+	//! How often a request releases the idle pins and evicts again: other threads can take the freed memory first
+	static constexpr idx_t IDLE_PIN_RELEASE_ROUNDS = 4;
 	//! How many eviction queue types we have (BLOCK and EXTERNAL_FILE go into same queue)
 	static constexpr idx_t EVICTION_QUEUE_TYPES = FILE_BUFFER_TYPE_COUNT - 1;
 	//! How many eviction queues we have for the different FileBufferTypes
@@ -202,7 +209,7 @@ protected:
 	BlockAllocator &block_allocator;
 	//! Per-database singleton object cache managed by buffer pool.
 	optional_ptr<ObjectCache> object_cache = nullptr;
-	//! Tells the owners of idle pins when to release them.
+	//! The holders of pins that can be idle, e.g., ART index buffers
 	IdlePinRegistry idle_pin_registry;
 };
 
