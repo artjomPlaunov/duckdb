@@ -1,0 +1,98 @@
+# name: test/sql/constraints/foreignkey/test_fk_commit_check_skip.test
+# description: A commit checks its foreign keys again only if another commit changed the other table since it started
+# group: [foreignkey]
+
+statement ok
+CALL enable_logging(level='debug', storage='memory');
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INTEGER REFERENCES p (id));
+
+statement ok
+INSERT INTO p SELECT range FROM range(10000);
+
+# a single writer: the bulk loads of the children and the deletes of the parents are not checked again
+statement ok
+INSERT INTO c SELECT range % 5000 FROM range(20000);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO c SELECT range % 5000 FROM range(20000);
+
+statement ok
+COMMIT;
+
+statement ok
+DELETE FROM p WHERE id >= 9000;
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM p WHERE id >= 8000;
+
+statement ok
+INSERT INTO c VALUES (1);
+
+statement ok
+COMMIT;
+
+# another transaction that only changes other keys of the same tables does not commit in between
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO c VALUES (2);
+
+statement ok con2
+INSERT INTO c VALUES (3);
+
+statement ok con1
+COMMIT;
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE type = 'Transaction' AND message LIKE '%Foreign key commit check%';
+----
+0
+
+# a parent delete commits while a child insert is in flight: the child rows are checked again
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO c VALUES (7000);
+
+statement ok con2
+DELETE FROM p WHERE id = 7000;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit: Violates foreign key constraint because key "id: 7000" does not exist in the referenced table.*
+
+# a child insert commits while a parent delete is in flight: the removed keys are checked again
+statement ok con1
+BEGIN;
+
+statement ok con1
+DELETE FROM p WHERE id = 7001;
+
+statement ok con2
+INSERT INTO c VALUES (7001);
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Failed to commit: Violates foreign key constraint because key "pid: 7001" is still referenced.*
+
+query I
+SELECT regexp_extract(message, 'Foreign key commit check of [a-z ]+') FROM duckdb_logs
+WHERE type = 'Transaction' AND message LIKE '%Foreign key commit check%' ORDER BY timestamp;
+----
+Foreign key commit check of referencing rows
+Foreign key commit check of removed keys

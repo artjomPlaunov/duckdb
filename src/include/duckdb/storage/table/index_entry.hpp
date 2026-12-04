@@ -166,7 +166,7 @@ public:
 	                      ConflictManager &conflict_manager);
 	//! Calls the callback with the row ids of the key of each row of the chunk, in the physical index and then in the
 	//! rows a running checkpoint added
-	void LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback);
+	void LookupRowIds(DataChunk &chunk, const IndexRowIdCallback &callback);
 	//! Appends the row ids of every key of the physical index
 	void GetAllRowIds(unsafe_vector<row_t> &row_ids);
 	//! Constructs the physical index's constraint violation message.

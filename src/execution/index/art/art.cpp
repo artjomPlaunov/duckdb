@@ -1116,7 +1116,7 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 	throw ConstraintException(exception_msg);
 }
 
-void ART::LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback) const {
+void ART::LookupRowIds(DataChunk &chunk, const IndexRowIdCallback &callback) const {
 	DataChunk expr_chunk;
 	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
 	ExecuteExpressions(chunk, expr_chunk);
@@ -1126,16 +1126,23 @@ void ART::LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback) co
 	GenerateKeys<>(arena_allocator, expr_chunk, keys);
 
 	IndexLock l(*this);
-	RowIdVectorOutput row_ids(NumericLimits<idx_t>::Maximum());
-	for (idx_t i = 0; i < chunk.size(); i++) {
-		if (keys[i].Empty()) {
+	idx_t row = 0;
+	const std::function<bool(row_t)> row_callback = [&](row_t row_id) {
+		return callback(row, row_id);
+	};
+	const auto empty_key = ARTKey();
+	for (; row < chunk.size(); row++) {
+		if (keys[row].Empty()) {
 			continue;
 		}
-		row_ids.Reset();
-		if (SearchEqual(keys[i], row_ids) != ARTSearchResult::COMPLETED) {
-			throw InternalException("ART::LookupRowIds failed to scan all row ids of a key");
+		auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, keys[row], 0);
+		if (!leaf_ptr) {
+			continue;
 		}
-		callback(i, row_ids.TakeRows());
+		Iterator it(*this);
+		it.FindMinimum(leaf_ptr.Get());
+		RowIdCallbackOutput output(row_callback);
+		it.Scan(empty_key, output, false);
 	}
 }
 

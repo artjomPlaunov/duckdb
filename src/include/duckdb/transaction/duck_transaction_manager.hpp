@@ -67,6 +67,10 @@ public:
 	idx_t NextCheckpointId() {
 		return ++next_checkpoint_id;
 	}
+	//! The change sequence: bumped by every commit with changes, successful or not
+	idx_t GetChangeSequence() const {
+		return change_sequence;
+	}
 	void SetActiveCheckpoint(idx_t checkpoint_id);
 	//! Ends the checkpoint. If it succeeded, frees the tables that drops handed over to it
 	void ResetActiveCheckpoint(bool checkpoint_succeeded);
@@ -172,6 +176,8 @@ private:
 	atomic<idx_t> active_checkpoint;
 	//! Source of checkpoint identities
 	atomic<idx_t> next_checkpoint_id = {0};
+	//! Source of the change stamps of the tables, bumped under the transaction lock and the commit lock
+	atomic<idx_t> change_sequence = {0};
 	//! Set of currently running transactions
 	vector<unique_ptr<DuckTransaction>> active_transactions;
 	//! Set of recently committed transactions

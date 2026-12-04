@@ -57,7 +57,7 @@ void BoundIndex::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, Confl
 	throw NotImplementedException("this implementation of VerifyConstraint does not exist.");
 }
 
-void BoundIndex::LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback) const {
+void BoundIndex::LookupRowIds(DataChunk &chunk, const IndexRowIdCallback &callback) const {
 	throw NotImplementedException("this implementation of LookupRowIds does not exist.");
 }
 

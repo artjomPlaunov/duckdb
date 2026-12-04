@@ -13,6 +13,8 @@
 #include "duckdb/execution/index/art/node.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 
+#include <functional>
+
 namespace duckdb {
 
 //! Keeps track of the byte leading to the currently active child of the node.
@@ -142,6 +144,20 @@ struct KeyRowIdOutput {
 		key_data = current_key.Data();
 		key_len = column_key_len;
 	}
+};
+
+//! Output policy that hands each row ID to a callback, which returns false to stop the scan.
+struct RowIdCallbackOutput {
+	explicit RowIdCallbackOutput(const std::function<bool(row_t)> &callback) : callback(callback) {
+	}
+
+	bool TryAdd(const row_t row_id) {
+		return callback(row_id);
+	}
+	void SetKey(const IteratorKey &, const idx_t) {
+	}
+
+	const std::function<bool(row_t)> &callback;
 };
 
 //! Scanning state. The scanning output policies allow us to pass in a capacity while scanning, so that when the

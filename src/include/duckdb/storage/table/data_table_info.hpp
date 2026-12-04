@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/storage/table/table_index_list.hpp"
 
@@ -56,6 +57,11 @@ public:
 	const vector<Identifier> &GetSchemaPath() const;
 	Identifier GetTableName();
 	void SetTableName(Identifier name);
+
+	//! The change sequence of the last commit that removed keys from the indexes of the table, or that failed
+	atomic<idx_t> last_key_removal {0};
+	//! The change sequence of the last commit that appended rows to the table, or that failed
+	atomic<idx_t> last_append {0};
 
 private:
 	//! The database instance of the table

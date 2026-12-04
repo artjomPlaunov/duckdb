@@ -226,6 +226,24 @@ COMMIT;
 ----
 <REGEX>:.*Failed to commit: Violates foreign key constraint because key "id: 16" does not exist in the referenced table.*
 
+# a child of a parent that another transaction deleted since the snapshot is rejected at the statement
+statement ok con1
+BEGIN;
+
+statement ok con1
+SELECT count(*) FROM p;
+
+statement ok con2
+DELETE FROM p WHERE id = 18;
+
+statement error con1
+INSERT INTO c VALUES (18);
+----
+<REGEX>:Constraint Error.*key "id: 18" does not exist in the referenced table.*
+
+statement ok con1
+ROLLBACK;
+
 # NULL keys reference nothing
 statement ok con1
 BEGIN;

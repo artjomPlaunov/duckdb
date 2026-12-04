@@ -3,6 +3,10 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_type.hpp"
+#include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/foreign_key_check.hpp"
@@ -26,6 +30,15 @@ vector<LogicalType> GetPhysicalTypes(TableCatalogEntry &entry) {
 	return types;
 }
 
+//! Whether a commit since the transaction started stamped the table
+bool ChangedSinceStart(DuckTransaction &transaction, const atomic<idx_t> &stamp) {
+	return stamp.load() > transaction.start_change_sequence;
+}
+
+void LogCheck(ClientContext &context, DuckTableEntry &entry, DuckTransaction &transaction, const char *side) {
+	DUCKDB_LOG(context, TransactionLogType, entry.ParentCatalog().GetAttached(), side, transaction.GetTransactionId());
+}
+
 //! Every non-NULL key of the live local rows of the child table has a live parent
 void VerifyLocalChildRows(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
                           DuckTableEntry &child, const ForeignKeyInfo &foreign_key) {
@@ -40,6 +53,11 @@ void VerifyLocalChildRows(ClientContext &context, DuckTransaction &transaction, 
 	if (!parent) {
 		return;
 	}
+	// the statements checked the keys against the parent rows of every commit before the transaction started
+	if (!ChangedSinceStart(transaction, parent->GetStorage().GetDataTableInfo()->last_key_removal)) {
+		return;
+	}
+	LogCheck(context, child, transaction, "Foreign key commit check of referencing rows");
 	auto parent_types = GetPhysicalTypes(*parent);
 	vector<StorageIndex> column_ids;
 	for (auto &key : foreign_key.fk_keys) {
@@ -60,12 +78,17 @@ void VerifyLocalChildRows(ClientContext &context, DuckTransaction &transaction, 
 //! the key again
 void VerifyRemovedParentRows(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
                              DuckTableEntry &parent, const ForeignKeyInfo &foreign_key) {
-	auto &parent_table = parent.GetStorage();
-	auto parent_index = parent_table.GetDataTableInfo()->GetIndexes().FindForeignKeyIndex(
-	    foreign_key.pk_keys, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE);
-	if (!parent_index) {
-		throw InternalException("CommitForeignKeyCheck failed to find the index of a foreign key");
+	auto child = ForeignKeyCheck::GetPartner(transaction, parent, foreign_key);
+	if (!child) {
+		return;
 	}
+	// the statements checked the removed keys against the child rows of every commit before the transaction started
+	if (!ChangedSinceStart(transaction, child->GetStorage().GetDataTableInfo()->last_append)) {
+		return;
+	}
+	auto &parent_table = parent.GetStorage();
+	auto parent_index = ForeignKeyCheck::GetForeignKeyIndex(
+	    parent_table.GetDataTableInfo()->GetIndexes(), foreign_key.pk_keys, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE);
 	// the referenced key is unique: its delete index holds every committed row that the transaction deleted
 	auto delete_index = storage.GetDeleteIndexes().FindEntry(*parent_index);
 	if (!delete_index) {
@@ -76,10 +99,7 @@ void VerifyRemovedParentRows(ClientContext &context, DuckTransaction &transactio
 	if (row_ids.empty()) {
 		return;
 	}
-	auto child = ForeignKeyCheck::GetPartner(transaction, parent, foreign_key);
-	if (!child) {
-		return;
-	}
+	LogCheck(context, parent, transaction, "Foreign key commit check of removed keys");
 	std::sort(row_ids.begin(), row_ids.end());
 
 	auto parent_types = GetPhysicalTypes(parent);
