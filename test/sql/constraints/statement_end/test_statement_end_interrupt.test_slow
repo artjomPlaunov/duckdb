@@ -1,0 +1,25 @@
+# name: test/sql/constraints/statement_end/test_statement_end_interrupt.test_slow
+# description: The statement-end key checks stop when the query times out
+# group: [statement_end]
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY);
+
+statement ok
+INSERT INTO p VALUES (0);
+
+statement ok
+SET max_execution_time=50
+
+statement error
+INSERT INTO p SELECT range + 1 FROM range(5000000)
+----
+<REGEX>:INTERRUPT Error:.*maximum execution time.*
+
+statement ok
+SET max_execution_time=0
+
+query I
+SELECT count(*) FROM p
+----
+1

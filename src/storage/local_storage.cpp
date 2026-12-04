@@ -368,6 +368,7 @@ void LocalTableStorage::ScanRows(Context &context, DuckTransaction &transaction,
 		collection.InitializeScanWithOffset(context, scan_state.local_state, column_ids,
 		                                    NumericCast<idx_t>(range.first), NumericCast<idx_t>(range.second));
 		while (true) {
+			context.FastInterruptCheck();
 			rows.Reset();
 			scan_state.local_state.Scan(transaction, rows);
 			if (rows.size() == 0) {
