@@ -15,6 +15,7 @@
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -952,7 +953,7 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		}
 	}
 
-	if (HasUniqueIndexes()) {
+	if (constraint_mode == AppendConstraintMode::PER_CHUNK && HasUniqueIndexes()) {
 		info->indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager);
 	}
 
@@ -1193,7 +1194,91 @@ idx_t DataTable::GetLocalRowCount(ClientContext &context) {
 }
 
 void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_local_row) {
-	// no constraint is checked at the end of a statement yet
+	if (!HasUniqueIndexes()) {
+		return;
+	}
+	auto &transaction = DuckTransaction::Get(context, db);
+	auto storage = transaction.GetLocalStorage().GetStorage(*this);
+	if (!storage) {
+		return;
+	}
+	auto flush_key = storage->LockShared();
+	auto &collection = storage->GetCollection();
+	auto end_row = collection.GetNextRowId();
+	if (first_local_row >= end_row) {
+		return;
+	}
+
+	// the indexes that TableIndexList::VerifyUniqueIndexes probes, copied: the scan must not hold the list lock
+	vector<shared_ptr<IndexEntry>> unique_entries;
+	for (auto entry : info->indexes.IndexEntries()) {
+		if (entry->IsUnique() && !entry->IsDeferred() && entry->GetIndexType() == ART::TYPE_NAME) {
+			unique_entries.push_back(std::move(entry));
+		}
+	}
+	if (unique_entries.empty()) {
+		return;
+	}
+	vector<shared_ptr<IndexEntry>> delete_entries;
+	for (auto &entry : unique_entries) {
+		delete_entries.push_back(storage->GetDeleteIndexes().FindEntry(*entry));
+	}
+
+	// scan the key columns and the row ids of the statement's rows, in row order
+	auto key_columns = info->indexes.GetUniqueIndexColumns();
+	vector<StorageIndex> column_ids(key_columns.begin(), key_columns.end());
+	std::sort(column_ids.begin(), column_ids.end());
+	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	auto &types = collection.GetTypes();
+	vector<LogicalType> scan_types;
+	for (idx_t i = 0; i + 1 < column_ids.size(); i++) {
+		scan_types.push_back(types[column_ids[i].GetPrimaryIndex()]);
+	}
+	scan_types.push_back(LogicalType::ROW_TYPE);
+
+	// the local rows are numbered from MAX_ROW_ID
+	auto local_start = NumericCast<idx_t>(MAX_ROW_ID);
+	auto first_row_id = NumericCast<row_t>(local_start + first_local_row);
+	TableScanState scan_state;
+	scan_state.Initialize(column_ids);
+	collection.InitializeScanWithOffset(context.GetContext(), scan_state.local_state, column_ids,
+	                                    local_start + first_local_row, local_start + end_row);
+	DataChunk scan_chunk;
+	scan_chunk.Initialize(context, scan_types);
+	// the index expressions refer to all table columns: the columns that are not scanned stay empty
+	DataChunk rows;
+	rows.InitializeEmpty(types);
+	SelectionVector sel(STANDARD_VECTOR_SIZE);
+	while (true) {
+		scan_chunk.Reset();
+		scan_state.local_state.Scan(transaction, scan_chunk);
+		if (scan_chunk.size() == 0) {
+			break;
+		}
+		// the scan starts at the vector of the first row
+		idx_t count = 0;
+		for (auto entry : scan_chunk.data.back().Values<row_t>()) {
+			if (entry.GetValue() >= first_row_id) {
+				sel.set_index(count++, entry.GetIndex());
+			}
+		}
+		if (count == 0) {
+			continue;
+		}
+		if (count != scan_chunk.size()) {
+			scan_chunk.Slice(sel, count);
+		}
+		for (idx_t c = 0; c < types.size(); c++) {
+			rows.data[c].Reference(Value(types[c]), count_t(count));
+		}
+		for (idx_t i = 0; i + 1 < column_ids.size(); i++) {
+			rows.data[column_ids[i].GetPrimaryIndex()].Reference(scan_chunk.data[i]);
+		}
+		rows.CheckCardinality(count);
+		for (idx_t i = 0; i < unique_entries.size(); i++) {
+			unique_entries[i]->VerifyAppend(delete_entries[i], rows, nullptr);
+		}
+	}
 }
 
 void DataTable::AppendLock(DuckTransaction &transaction, TableAppendState &state) {

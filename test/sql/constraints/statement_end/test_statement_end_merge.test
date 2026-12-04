@@ -1,0 +1,104 @@
+# name: test/sql/constraints/statement_end/test_statement_end_merge.test
+# description: MERGE INTO probes the unique keys once at its end, after all of its actions
+# group: [statement_end]
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO t SELECT i, i FROM range(5000) t(i);
+
+# an UPDATE action shifts the keys across chunks while an INSERT action adds rows
+statement ok
+MERGE INTO t USING (SELECT i AS id FROM range(5000) r(i) UNION ALL SELECT i FROM range(10000, 10100) r(i)) s
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET id = t.id + 1
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, -1);
+
+query IIII
+SELECT count(*), min(id), max(id) FILTER (WHERE v >= 0), count(*) FILTER (WHERE v = -1) FROM t;
+----
+5100	1	5000	100
+
+# the same with RETURNING, in a transaction
+statement ok
+BEGIN;
+
+statement ok
+MERGE INTO t USING (SELECT i AS id FROM range(1, 5001) r(i) UNION ALL SELECT i FROM range(20000, 20100) r(i)) s
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET id = t.id - 1
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, -2)
+RETURNING merge_action, id;
+
+query IIII
+SELECT count(*), min(id), max(id) FILTER (WHERE v >= 0), count(*) FILTER (WHERE v = -2) FROM t;
+----
+5200	0	4999	100
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), count(DISTINCT id) FROM t;
+----
+5200	5200
+
+# the rows that RETURNING emits for both actions
+query II rowsort
+MERGE INTO t USING (VALUES (0), (1), (30000)) s(id)
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v = v + 1000
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 7)
+RETURNING merge_action, id;
+----
+INSERT	30000
+UPDATE	0
+UPDATE	1
+
+# a conflict with a committed key fails the statement, which returns no rows
+statement error
+MERGE INTO t USING (SELECT i AS id FROM range(100) r(i) UNION ALL SELECT 40000) s
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET id = t.id + 1
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0)
+RETURNING merge_action, id;
+----
+<REGEX>:Constraint Error: Duplicate key "id: 100" violates primary key constraint.*
+
+statement error
+MERGE INTO t USING (SELECT i AS id FROM range(100) r(i) UNION ALL SELECT 40000) s
+ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET id = t.id + 1
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 100" violates primary key constraint.*
+
+statement error
+MERGE INTO t USING (VALUES (50000), (7)) s(id)
+ON t.id = s.id + 1000000
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0)
+RETURNING id;
+----
+<REGEX>:Constraint Error: Duplicate key "id: 7" violates primary key constraint.*
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id IN (40000, 50000)) FROM t;
+----
+5201	0
+
+# a DELETE action frees keys for an INSERT action of a later statement
+statement ok
+MERGE INTO t USING (SELECT i AS id FROM range(3000) r(i)) s
+ON t.id = s.id
+WHEN MATCHED THEN DELETE;
+
+statement ok
+MERGE INTO t USING (SELECT i AS id FROM range(3000) r(i)) s
+ON t.id = s.id
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 1);
+
+query II
+SELECT count(*), count(DISTINCT id) FROM t;
+----
+5201	5201

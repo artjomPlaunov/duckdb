@@ -1,0 +1,55 @@
+# name: test/sql/constraints/statement_end/test_statement_end_two_unique_indexes.test
+# description: A table with a primary key and a unique key: both are probed at the end of a statement
+# group: [statement_end]
+
+statement ok
+CREATE TABLE t (id BIGINT PRIMARY KEY, u UBIGINT UNIQUE);
+
+# many rows in a transaction, two unique indexes
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t SELECT i, hash(i) FROM range(200000) r(i);
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), count(DISTINCT u) FROM t;
+----
+200000	200000
+
+# both keys shift across chunks
+statement ok
+UPDATE t SET id = id + 1, u = u + 1 WHERE id >= 195000;
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE t SET id = id - 1, u = u - 1 WHERE id > 195000;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM t WHERE u = hash(id);
+----
+200000
+
+# a conflict in either key is reported
+statement error
+INSERT INTO t VALUES (1, 0);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 1" violates primary key constraint.*
+
+statement error
+INSERT INTO t SELECT 300000, hash(7);
+----
+<REGEX>:Constraint Error: Duplicate key "u: \d+" violates unique constraint.*
+
+statement error
+UPDATE t SET u = hash(3) WHERE id = 4;
+----
+<REGEX>:Constraint Error: Duplicate key "u: \d+" violates unique constraint.*
