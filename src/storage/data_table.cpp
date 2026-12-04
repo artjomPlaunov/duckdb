@@ -1199,7 +1199,7 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_l
                                            optional_ptr<StatementDeletedRows> deleted_rows) {
 	// the foreign key checks find the transaction's own rows in the local unique indexes: fill them first
 	row_t local_error_row = MAX_ROW_ID;
-	auto local_error = AppendStatementRowsToLocalIndexes(context, first_local_row, local_error_row);
+	auto local_error = AppendStatementRowsToLocalIndexes(context, local_error_row);
 	// main's precedence: the referenced keys the statement removed, its unique keys, then the keys it references
 	if (deleted_rows) {
 		StatementForeignKeyCheck::VerifyDeletedRows(context, *deleted_rows);
@@ -1211,8 +1211,7 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_l
 	StatementForeignKeyCheck::VerifyNewRows(context, *this, first_local_row);
 }
 
-ErrorData DataTable::AppendStatementRowsToLocalIndexes(ClientContext &context, idx_t first_local_row,
-                                                       row_t &error_row) {
+ErrorData DataTable::AppendStatementRowsToLocalIndexes(ClientContext &context, row_t &error_row) {
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto storage = transaction.GetLocalStorage().GetStorage(*this);
 	if (!storage || storage->GetAppendIndexes().Empty()) {
@@ -1220,14 +1219,14 @@ ErrorData DataTable::AppendStatementRowsToLocalIndexes(ClientContext &context, i
 	}
 	auto append_key = storage->LockAppend();
 	auto flush_key = storage->LockShared();
-	auto &index_list = storage->GetAppendIndexes();
-	auto &collection = storage->GetCollection();
-	auto end_row = collection.GetNextRowId();
-	if (first_local_row >= end_row) {
+	auto row_ranges = storage->TakeUnindexedRows();
+	if (row_ranges.empty()) {
 		return ErrorData();
 	}
 
-	// scan the indexed columns and the row ids of the statement's live rows, in row order
+	// scan the indexed columns and the row ids of the live unindexed rows, in row order
+	auto &index_list = storage->GetAppendIndexes();
+	auto &collection = storage->GetCollection();
 	auto indexed_columns = index_list.GetIndexedColumns();
 	vector<StorageIndex> column_ids(indexed_columns.begin(), indexed_columns.end());
 	std::sort(column_ids.begin(), column_ids.end());
@@ -1239,12 +1238,6 @@ ErrorData DataTable::AppendStatementRowsToLocalIndexes(ClientContext &context, i
 	}
 	scan_types.push_back(LogicalType::ROW_TYPE);
 
-	auto local_start = NumericCast<idx_t>(MAX_ROW_ID);
-	auto first_row_id = NumericCast<row_t>(local_start + first_local_row);
-	TableScanState scan_state;
-	scan_state.Initialize(column_ids);
-	collection.InitializeScanWithOffset(context.GetContext(), scan_state.local_state, column_ids,
-	                                    local_start + first_local_row, local_start + end_row);
 	DataChunk scan_chunk;
 	scan_chunk.Initialize(context, scan_types);
 	// the index expressions refer to all table columns: the columns that are not scanned stay empty
@@ -1252,50 +1245,56 @@ ErrorData DataTable::AppendStatementRowsToLocalIndexes(ClientContext &context, i
 	rows.InitializeEmpty(types);
 	SelectionVector sel(STANDARD_VECTOR_SIZE);
 	ErrorData first_error;
-	while (true) {
-		scan_chunk.Reset();
-		scan_state.local_state.Scan(transaction, scan_chunk);
-		if (scan_chunk.size() == 0) {
-			break;
-		}
-		// the scan starts at the vector of the first row
-		idx_t count = 0;
-		for (auto entry : scan_chunk.data.back().Values<row_t>()) {
-			if (entry.GetValue() >= first_row_id) {
-				sel.set_index(count++, entry.GetIndex());
+	for (auto &row_range : row_ranges) {
+		TableScanState scan_state;
+		scan_state.Initialize(column_ids);
+		collection.InitializeScanWithOffset(context.GetContext(), scan_state.local_state, column_ids,
+		                                    NumericCast<idx_t>(row_range.first), NumericCast<idx_t>(row_range.second));
+		while (true) {
+			scan_chunk.Reset();
+			scan_state.local_state.Scan(transaction, scan_chunk);
+			if (scan_chunk.size() == 0) {
+				break;
 			}
-		}
-		if (count == 0) {
-			continue;
-		}
-		if (count != scan_chunk.size()) {
-			scan_chunk.Slice(sel, count);
-		}
-		for (idx_t c = 0; c < types.size(); c++) {
-			rows.data[c].Reference(Value(types[c]), count_t(count));
-		}
-		for (idx_t i = 0; i + 1 < column_ids.size(); i++) {
-			rows.data[column_ids[i].GetPrimaryIndex()].Reference(scan_chunk.data[i]);
-		}
-		rows.CheckCardinality(count);
-		auto &row_ids = scan_chunk.data.back();
-		if (!first_error.HasError()) {
-			auto error = index_list.Append(storage->GetDeleteIndexes(), rows, row_ids, storage->index_append_mode,
-			                               optional_idx());
-			if (!error.HasError()) {
+			// the scan covers whole vectors
+			idx_t count = 0;
+			for (auto entry : scan_chunk.data.back().Values<row_t>()) {
+				if (entry.GetValue() >= row_range.first && entry.GetValue() < row_range.second) {
+					sel.set_index(count++, entry.GetIndex());
+				}
+			}
+			if (count == 0) {
 				continue;
 			}
-			if (Exception::InvalidatesDatabase(error.Type())) {
+			if (count != scan_chunk.size()) {
+				scan_chunk.Slice(sel, count);
+			}
+			for (idx_t c = 0; c < types.size(); c++) {
+				rows.data[c].Reference(Value(types[c]), count_t(count));
+			}
+			for (idx_t i = 0; i + 1 < column_ids.size(); i++) {
+				rows.data[column_ids[i].GetPrimaryIndex()].Reference(scan_chunk.data[i]);
+			}
+			rows.CheckCardinality(count);
+			auto &row_ids = scan_chunk.data.back();
+			if (!first_error.HasError()) {
+				auto error = index_list.Append(storage->GetDeleteIndexes(), rows, row_ids, storage->index_append_mode,
+				                               optional_idx());
+				if (!error.HasError()) {
+					continue;
+				}
+				if (Exception::InvalidatesDatabase(error.Type())) {
+					error.Throw();
+				}
+				// the failing chunk was not appended: the foreign key checks still need every key of the statement
+				first_error = std::move(error);
+				error_row = row_ids.Values<row_t>()[0].GetValue();
+			}
+			auto error = index_list.Append(storage->GetDeleteIndexes(), rows, row_ids,
+			                               IndexAppendMode::IGNORE_DUPLICATES, optional_idx());
+			if (error.HasError()) {
 				error.Throw();
 			}
-			// the failing chunk was not appended: the foreign key checks still need every key of the statement
-			first_error = std::move(error);
-			error_row = row_ids.Values<row_t>()[0].GetValue();
-		}
-		auto error = index_list.Append(storage->GetDeleteIndexes(), rows, row_ids, IndexAppendMode::IGNORE_DUPLICATES,
-		                               optional_idx());
-		if (error.HasError()) {
-			error.Throw();
 		}
 	}
 	return first_error;

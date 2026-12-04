@@ -347,9 +347,9 @@ private:
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);
 
-	//! Append the statement's new local rows to the transaction-local unique indexes. Returns the first conflict, and
-	//! the first row of the chunk that has it; the keys after it are appended once.
-	ErrorData AppendStatementRowsToLocalIndexes(ClientContext &context, idx_t first_local_row, row_t &error_row);
+	//! Append the local rows that were appended in the STATEMENT_END mode to the transaction-local unique indexes.
+	//! Returns the first conflict, and the first row of the chunk that has it; the keys after it are appended once.
+	ErrorData AppendStatementRowsToLocalIndexes(ClientContext &context, row_t &error_row);
 	//! Probe the shared unique indexes with the statement's new local rows, in row order; throws the local conflict
 	//! once the probe reaches its chunk
 	void VerifyStatementUniqueKeys(ClientContext &context, idx_t first_local_row, const ErrorData &local_error,

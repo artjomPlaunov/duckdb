@@ -149,11 +149,19 @@ public:
 	TableIndexList &GetDeleteIndexes() const {
 		return indexes->delete_indexes;
 	}
+	//! Records appended rows [start, start + count) that enter the append indexes at the end of the statement.
+	//! Requires the append lock.
+	void AddUnindexedRows(row_t start, idx_t count);
+	//! Takes the recorded rows, in row order. Requires the append lock.
+	vector<pair<row_t, row_t>> TakeUnindexedRows();
 
 private:
 	//! The transaction-local indexes, shared with the storage of the next version of the table after an ALTER
 	shared_ptr<LocalStorageIndexes> indexes;
 	mutex collections_lock;
+	//! The ranges [start, end) of appended rows that are not in the append indexes yet. Connections that share the
+	//! transaction append concurrently, so a statement's rows need not be contiguous.
+	vector<pair<row_t, row_t>> unindexed_rows;
 };
 
 class LocalTableManager {

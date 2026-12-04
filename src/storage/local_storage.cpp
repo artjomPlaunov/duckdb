@@ -325,6 +325,25 @@ unique_ptr<StorageLockKey> LocalTableStorage::LockShared() {
 	return key;
 }
 
+void LocalTableStorage::AddUnindexedRows(row_t start, idx_t count) {
+	if (count == 0) {
+		return;
+	}
+	auto end = start + NumericCast<row_t>(count);
+	if (!unindexed_rows.empty() && unindexed_rows.back().second == start) {
+		unindexed_rows.back().second = end;
+		return;
+	}
+	unindexed_rows.emplace_back(start, end);
+}
+
+vector<pair<row_t, row_t>> LocalTableStorage::TakeUnindexedRows() {
+	vector<pair<row_t, row_t>> result;
+	std::swap(result, unindexed_rows);
+	D_ASSERT(std::is_sorted(result.begin(), result.end()));
+	return result;
+}
+
 unique_ptr<StorageLockKey> LocalTableStorage::LockAppend() {
 	auto key = append_lock.GetExclusiveLock();
 	if (replaced_by_alter) {
@@ -577,7 +596,6 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 	auto offset = NumericCast<idx_t>(MAX_ROW_ID) + storage->GetCollection().GetNextRowId();
 	idx_t base_id = offset + state.append_state.total_append_count;
 
-	// at the end of the statement, DataTable::VerifyStatementConstraints appends the statement's rows
 	if (state.constraint_mode == AppendConstraintMode::PER_CHUNK && !storage->GetAppendIndexes().Empty()) {
 		auto error =
 		    storage->GetAppendIndexes().Append(storage->GetDeleteIndexes(), table_chunk, NumericCast<row_t>(base_id),
@@ -585,6 +603,9 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 		if (error.HasError()) {
 			error.Throw();
 		}
+	} else if (!storage->GetAppendIndexes().Empty()) {
+		// at the end of the statement, DataTable::VerifyStatementConstraints appends the rows
+		storage->AddUnindexedRows(NumericCast<row_t>(base_id), table_chunk.size());
 	}
 
 	// Append the chunk to the local storage.
@@ -615,6 +636,10 @@ void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry
 		if (error.HasError()) {
 			error.Throw();
 		}
+	} else if (!storage.GetAppendIndexes().Empty()) {
+		// at the end of the statement, DataTable::VerifyStatementConstraints appends the rows
+		storage.AddUnindexedRows(MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId()),
+		                         collection.collection->GetTotalRows());
 	}
 	auto &target = storage.GetPrimaryCollection();
 	target.MergeStorage(collection);
