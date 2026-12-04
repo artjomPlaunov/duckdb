@@ -21,7 +21,7 @@ class DuckTableEntry;
 class DuckTransaction;
 struct ForeignKeyInfo;
 
-//! The referenced rows a statement deleted: committed ones by row id, local ones by key (they are unreadable after)
+//! The deleted rows of a statement whose key a live child row referenced, by key (they are unreadable after)
 class StatementDeletedRows {
 public:
 	StatementDeletedRows(ClientContext &context, DuckTableEntry &table);
@@ -29,9 +29,9 @@ public:
 	//! Whether a foreign key references the table (else no deleted row is kept)
 	static bool IsReferenced(DuckTableEntry &table);
 
-	//! Adds the row ids of committed rows (one thread at a time)
-	void AddCommittedRows(Vector &row_ids, idx_t count);
-	//! Adds the keys of local rows that are about to be deleted
+	//! Adds committed rows that are about to be deleted (one thread at a time)
+	void AddCommittedRows(ClientContext &context, DataTable &table, Vector &row_ids, idx_t count);
+	//! Adds local rows that are about to be deleted (one thread at a time)
 	void AddLocalRows(ClientContext &context, DataTable &table, Vector &row_ids, idx_t count);
 	//! Moves the rows of a thread or a MERGE INTO action into this one; concurrent callers are serialized
 	void Combine(StatementDeletedRows &other);
@@ -42,11 +42,14 @@ private:
 	DuckTableEntry &table;
 	//! The referenced columns of the table, sorted
 	vector<PhysicalIndex> key_columns;
+	//! Whether the table references itself: the statement can change the children, so every row is kept
+	bool keep_all_rows;
 	mutex lock;
-	//! The row ids of the committed rows, in the order they were deleted
-	ColumnDataCollection committed_rows;
-	//! The key columns followed by the row id of the local rows, in the order they were deleted
-	ColumnDataCollection local_rows;
+	//! The key columns followed by the row id of the deleted rows that a live child row referenced
+	ColumnDataCollection rows;
+
+private:
+	void AddRows(ClientContext &context, DataChunk &keys);
 };
 
 //! Foreign key checks against the live rows: the committed and own rows, minus the ones the transaction deleted

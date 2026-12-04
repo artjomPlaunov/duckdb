@@ -140,12 +140,28 @@ void MarkLiveKeys(DuckTransaction &transaction, DuckTableEntry &table, const For
                   ForeignKeyType side, DataChunk &keys, vector<bool> &found) {
 	auto &data_table = table.GetStorage();
 	auto index = GetForeignKeyIndex(data_table.GetDataTableInfo()->GetIndexes(), foreign_key, side);
-	index->LookupRowIds(keys, [&](idx_t i, row_t row_id) {
-		if (!found[i]) {
-			found[i] = IsLive(transaction, data_table, row_id);
+	if (index->IsUnique()) {
+		// the version reads run outside of the index lock: a unique key has few row ids
+		vector<pair<idx_t, row_t>> candidates;
+		index->LookupRowIds(keys, [&](idx_t i, row_t row_id) {
+			if (!found[i]) {
+				candidates.emplace_back(i, row_id);
+			}
+			return true;
+		});
+		for (auto &candidate : candidates) {
+			if (!found[candidate.first]) {
+				found[candidate.first] = IsLive(transaction, data_table, candidate.second);
+			}
 		}
-		return !found[i];
-	});
+	} else {
+		index->LookupRowIds(keys, [&](idx_t i, row_t row_id) {
+			if (!found[i]) {
+				found[i] = IsLive(transaction, data_table, row_id);
+			}
+			return !found[i];
+		});
+	}
 	auto storage = GetLocalStorage(transaction, data_table);
 	if (!storage || std::all_of(found.begin(), found.end(), [](bool value) { return value; })) {
 		return;
@@ -229,6 +245,21 @@ public:
 		for (auto &partner : partners) {
 			VerifyKeys(partner, keys, rows.data.back());
 		}
+	}
+
+	//! Selects the removed rows (the key columns followed by the row id) whose key a live child row references
+	idx_t SelectReferencedRows(DataChunk &rows, SelectionVector &sel) {
+		DataChunk keys;
+		MapKeyColumns(rows, key_positions, key_columns, parent_types, keys);
+		vector<bool> referenced(rows.size(), false);
+		for (auto &partner : partners) {
+			auto &foreign_key = partner.foreign_key.get();
+			DataChunk child_keys;
+			MapKeyColumns(keys, foreign_key.pk_keys, foreign_key.fk_keys, partner.child_types, child_keys);
+			MarkLiveKeys(transaction, partner.child, foreign_key, ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE, child_keys,
+			             referenced);
+		}
+		return SelectKeys(referenced, true, sel);
 	}
 
 	//! Verifies removed committed rows; with only_deleted, the rows that the transaction does not delete are skipped
@@ -339,35 +370,78 @@ vector<LogicalType> GetLocalRowTypes(DuckTableEntry &table, const vector<Physica
 	return result;
 }
 
+//! The check of the removed keys of a parent table against all its child tables
+RemovedKeyCheck CreateRemovedKeyCheck(ClientContext &context, DuckTransaction &transaction, DuckTableEntry &parent,
+                                      const vector<PhysicalIndex> &key_columns) {
+	RemovedKeyCheck check(context, transaction, parent, key_columns);
+	for (auto &foreign_key : GetForeignKeys(parent, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE)) {
+		auto child = GetPartner(transaction, parent, foreign_key.get());
+		if (child) {
+			check.AddPartner(*child, foreign_key.get());
+		}
+	}
+	return check;
+}
+
+bool HasSelfReference(DuckTableEntry &table) {
+	for (auto &foreign_key : GetForeignKeys(table, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE)) {
+		if (foreign_key.get().type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
+			return true;
+		}
+	}
+	return false;
+}
+
 } // namespace
 
 StatementDeletedRows::StatementDeletedRows(ClientContext &context, DuckTableEntry &table)
     : table(table), key_columns(GetKeyColumns(GetForeignKeys(table, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE),
                                               ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE)),
-      committed_rows(context, vector<LogicalType> {LogicalType::ROW_TYPE}),
-      local_rows(context, GetLocalRowTypes(table, key_columns)) {
+      keep_all_rows(HasSelfReference(table)), rows(context, GetLocalRowTypes(table, key_columns)) {
 }
 
 bool StatementDeletedRows::IsReferenced(DuckTableEntry &table) {
 	return !GetForeignKeys(table, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE).empty();
 }
 
-void StatementDeletedRows::AddCommittedRows(Vector &row_ids, idx_t count) {
-	DataChunk rows;
-	rows.InitializeEmpty(committed_rows.Types());
-	rows.data[0].Reference(row_ids);
-	rows.CheckCardinality(count);
-	committed_rows.Append(rows);
+void StatementDeletedRows::AddCommittedRows(ClientContext &context, DataTable &data_table, Vector &row_ids,
+                                            idx_t count) {
+	auto column_ids = GetColumnIds(key_columns);
+	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	DataChunk keys;
+	keys.Initialize(Allocator::Get(context), rows.Types(), count);
+	ColumnFetchState fetch_state(context);
+	data_table.Fetch(DuckTransaction::Get(context, data_table.db), keys, column_ids, row_ids, count, fetch_state);
+	AddRows(context, keys);
 }
 
 void StatementDeletedRows::AddLocalRows(ClientContext &context, DataTable &data_table, Vector &row_ids, idx_t count) {
 	auto column_ids = GetColumnIds(key_columns);
 	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 	DataChunk keys;
-	keys.Initialize(Allocator::Get(context), local_rows.Types(), count);
+	keys.Initialize(Allocator::Get(context), rows.Types(), count);
 	ColumnFetchState fetch_state(context);
 	LocalStorage::Get(context, data_table.db).FetchChunk(data_table, row_ids, count, column_ids, keys, fetch_state);
-	local_rows.Append(keys);
+	AddRows(context, keys);
+}
+
+void StatementDeletedRows::AddRows(ClientContext &context, DataChunk &keys) {
+	if (keep_all_rows) {
+		rows.Append(keys);
+		return;
+	}
+	// the statement changes no child table: whether a live child references a key is final
+	auto &transaction = DuckTransaction::Get(context, table.ParentCatalog());
+	auto check = CreateRemovedKeyCheck(context, transaction, table, key_columns);
+	SelectionVector sel(STANDARD_VECTOR_SIZE);
+	auto count = check.SelectReferencedRows(keys, sel);
+	if (count == 0) {
+		return;
+	}
+	if (count != keys.size()) {
+		keys.Slice(sel, count);
+	}
+	rows.Append(keys);
 }
 
 void StatementDeletedRows::Combine(StatementDeletedRows &other) {
@@ -375,32 +449,22 @@ void StatementDeletedRows::Combine(StatementDeletedRows &other) {
 		return;
 	}
 	lock_guard<mutex> guard(lock);
-	committed_rows.Combine(other.committed_rows);
-	local_rows.Combine(other.local_rows);
+	rows.Combine(other.rows);
 }
 
 void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, StatementDeletedRows &deleted_rows) {
 	lock_guard<mutex> guard(deleted_rows.lock);
-	if (deleted_rows.committed_rows.Count() == 0 && deleted_rows.local_rows.Count() == 0) {
+	if (deleted_rows.rows.Count() == 0) {
 		return;
 	}
 	auto &parent = deleted_rows.table;
 	auto &transaction = DuckTransaction::Get(context, parent.ParentCatalog());
-	RemovedKeyCheck check(context, transaction, parent, deleted_rows.key_columns);
-	for (auto &foreign_key : GetForeignKeys(parent, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE)) {
-		auto child = GetPartner(transaction, parent, foreign_key.get());
-		if (child) {
-			check.AddPartner(*child, foreign_key.get());
-		}
-	}
+	auto check = CreateRemovedKeyCheck(context, transaction, parent, deleted_rows.key_columns);
 	if (!check.HasPartners()) {
 		return;
 	}
-	// the rows come in the order they were deleted: the first violation in row order is kept
-	for (auto &row_ids : deleted_rows.committed_rows.Chunks()) {
-		check.VerifyCommittedRows(row_ids.data[0], row_ids.size(), false);
-	}
-	for (auto &rows : deleted_rows.local_rows.Chunks()) {
+	// the first violation by row id is kept
+	for (auto &rows : deleted_rows.rows.Chunks()) {
 		check.VerifyRows(rows);
 	}
 	check.ThrowIfViolated();
