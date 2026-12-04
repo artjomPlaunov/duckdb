@@ -5,6 +5,7 @@
 #include "duckdb/execution/operator/persistent/physical_insert.hpp"
 #include "duckdb/execution/operator/persistent/physical_update.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/statement_foreign_keys.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -620,7 +621,28 @@ void PhysicalMergeInto::VerifyStatementConstraints(ClientContext &context) const
 	if (g.verified || !g.table) {
 		return;
 	}
-	g.table->GetStorage().VerifyStatementConstraints(context, g.first_local_row);
+	// the referenced rows that the delete and update actions deleted
+	optional_ptr<StatementDeletedRows> referenced_rows;
+	for (auto &action : actions) {
+		if (!action->op) {
+			continue;
+		}
+		optional_ptr<StatementDeletedRows> action_rows;
+		if (action->op->type == PhysicalOperatorType::DELETE_OPERATOR) {
+			action_rows = action->op->Cast<PhysicalDelete>().GetReferencedRows();
+		} else if (action->op->type == PhysicalOperatorType::UPDATE) {
+			action_rows = action->op->Cast<PhysicalUpdate>().GetReferencedRows();
+		}
+		if (!action_rows) {
+			continue;
+		}
+		if (referenced_rows) {
+			referenced_rows->Combine(*action_rows);
+		} else {
+			referenced_rows = action_rows;
+		}
+	}
+	g.table->GetStorage().VerifyStatementConstraints(context, g.first_local_row, referenced_rows);
 	g.verified = true;
 }
 

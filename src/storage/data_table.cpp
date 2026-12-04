@@ -29,6 +29,7 @@
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/checkpoint/pending_publication.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
+#include "duckdb/storage/statement_foreign_keys.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
@@ -980,7 +981,8 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		}
 		case ConstraintType::FOREIGN_KEY: {
 			auto &bound_foreign_key = constraint->Cast<BoundForeignKeyConstraint>();
-			if (bound_foreign_key.info.IsAppendConstraint()) {
+			// at the end of the statement, the new rows are checked by VerifyStatementConstraints
+			if (bound_foreign_key.info.IsAppendConstraint() && constraint_mode == AppendConstraintMode::PER_CHUNK) {
 				VerifyAppendForeignKeyConstraint(storage, bound_foreign_key, context, chunk);
 			}
 			break;
@@ -1192,8 +1194,13 @@ idx_t DataTable::GetLocalRowCount(ClientContext &context) {
 	return storage->GetCollection().GetNextRowId();
 }
 
-void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_local_row) {
-	// no constraint is checked at the end of a statement yet
+void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_local_row,
+                                           optional_ptr<StatementDeletedRows> deleted_rows) {
+	// the referenced keys that the statement removed, then the keys that its new rows reference
+	if (deleted_rows) {
+		StatementForeignKeyCheck::VerifyDeletedRows(context, *deleted_rows);
+	}
+	StatementForeignKeyCheck::VerifyNewRows(context, *this, first_local_row);
 }
 
 void DataTable::AppendLock(DuckTransaction &transaction, TableAppendState &state) {
@@ -1512,7 +1519,20 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 
 		// This is a transaction-local DELETE.
 		if (is_transaction_delete) {
-			if (state.has_delete_constraints) {
+			if (state.deleted_rows) {
+				// the rows cannot be read once they are deleted: keep their keys
+				auto &deleted_rows = *state.deleted_rows;
+				vector<StorageIndex> key_ids;
+				for (auto &column : deleted_rows.key_columns) {
+					key_ids.emplace_back(column.index);
+				}
+				key_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+				DataChunk keys;
+				keys.Initialize(Allocator::Get(context), deleted_rows.local_types, current_count);
+				ColumnFetchState fetch_state(context);
+				local_storage.FetchChunk(*this, offset_ids, current_count, key_ids, keys, fetch_state);
+				deleted_rows.AddLocalRows(keys);
+			} else if (state.has_delete_constraints) {
 				// Verify any delete constraints.
 				ColumnFetchState fetch_state(context);
 				local_storage.FetchChunk(*this, offset_ids, current_count, state.col_ids, state.verify_chunk,
@@ -1524,7 +1544,9 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 		}
 
 		// This is a regular DELETE.
-		if (state.has_delete_constraints) {
+		if (state.deleted_rows) {
+			state.deleted_rows->AddCommittedRows(ids + current_offset, current_count);
+		} else if (state.has_delete_constraints) {
 			// Verify any delete constraints.
 			ColumnFetchState fetch_state(context);
 			Fetch(transaction, state.verify_chunk, state.col_ids, offset_ids, current_count, fetch_state);

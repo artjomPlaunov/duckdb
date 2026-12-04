@@ -1,0 +1,83 @@
+# name: test/sql/constraints/statement_end/test_statement_end_fk_rewrite.test
+# description: Updates of referenced rows that keep or permute their keys
+# group: [statement_end]
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY, tag INTEGER, arr INTEGER[]);
+
+statement ok
+CREATE INDEX p_tag ON p (tag);
+
+statement ok
+CREATE TABLE c (pid INTEGER REFERENCES p (id));
+
+statement ok
+INSERT INTO p SELECT i, i, [i] FROM range(1, 3001) t(i);
+
+statement ok
+INSERT INTO c SELECT i FROM range(1, 3001) t(i);
+
+# an update of an indexed column that is not the key runs as a delete and an insert of the referenced rows
+statement ok
+UPDATE p SET tag = tag + 1;
+
+statement ok
+UPDATE p SET arr = [42] WHERE id <= 10;
+
+statement ok
+UPDATE p SET id = id;
+
+query II
+SELECT count(*), sum(tag) FROM p;
+----
+3000	4504500
+
+# a permutation of the referenced keys within one chunk (across chunks needs the unique keys checked at the end)
+statement ok
+UPDATE p SET id = CASE WHEN id % 2 = 0 THEN id - 1 ELSE id + 1 END WHERE id <= 1000;
+
+query II
+SELECT count(*), sum(id) FROM p;
+----
+3000	4501500
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE p SET id = CASE id WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE id END WHERE id IN (1, 2);
+
+statement ok
+UPDATE p SET tag = tag - 1;
+
+statement ok
+UPDATE p SET id = id WHERE id <= 2;
+
+statement ok
+COMMIT;
+
+# a key that goes away is still an error, with the first key in row order
+statement error
+UPDATE p SET id = id + 10000 WHERE id >= 2000;
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "pid: 2000" is still referenced.*
+
+# MERGE INTO that deletes and inserts a referenced key in one statement
+statement ok
+MERGE INTO p USING (SELECT 5 AS id) s ON p.id = s.id WHEN MATCHED THEN UPDATE SET arr = [500];
+
+statement error
+MERGE INTO p USING (SELECT 6 AS id) s ON p.id = s.id WHEN MATCHED THEN DELETE;
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "pid: 6" is still referenced.*
+
+statement ok
+DELETE FROM c WHERE pid = 6;
+
+statement ok
+MERGE INTO p USING (SELECT 6 AS id) s ON p.id = s.id WHEN MATCHED THEN DELETE;
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p);
+----
+0

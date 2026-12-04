@@ -21,8 +21,15 @@ CREATE TABLE employee(
 statement ok
 INSERT INTO employee VALUES (1, NULL, 'Smith'), (2, NULL, 'Jhon'), (3, NULL, 'Romeo');
 
-statement error
+# A row can reference itself: its parent exists at the end of the statement.
+statement ok
 INSERT INTO employee VALUES (4, 4, 'Mark');
+
+statement ok
+DELETE FROM employee WHERE id = 4;
+
+statement error
+INSERT INTO employee VALUES (4, 6, 'Mark');
 ----
 <REGEX>:Constraint Error.*Violates foreign key constraint.*
 

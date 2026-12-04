@@ -1,0 +1,140 @@
+# name: test/sql/constraints/statement_end/test_statement_end_fk_children_first.test
+# description: A transaction that deleted the children of a parent can delete the parent
+# group: [statement_end]
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INTEGER REFERENCES p (id));
+
+statement ok
+INSERT INTO p SELECT i FROM range(1, 5001) t(i);
+
+statement ok
+INSERT INTO c SELECT 1 + i % 5000 FROM range(10000) t(i);
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM c WHERE pid <= 2500;
+
+statement ok
+DELETE FROM p WHERE id <= 2500;
+
+# a parent whose children remain is still referenced
+statement error
+DELETE FROM p WHERE id = 2501;
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "pid: 2501" is still referenced.*
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM c WHERE pid <= 2500;
+
+statement ok
+DELETE FROM p WHERE id <= 2500;
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), min(id) FROM p;
+----
+2500	2501
+
+# a deleted parent is gone for new children of the transaction
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM c WHERE pid = 3000;
+
+statement ok
+DELETE FROM p WHERE id = 3000;
+
+statement error
+INSERT INTO c VALUES (3000);
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "id: 3000" does not exist in the referenced table.*
+
+statement ok
+ROLLBACK;
+
+# a local parent with a local child, then without
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO p VALUES (10001), (10002);
+
+statement ok
+INSERT INTO c VALUES (10001);
+
+statement error
+DELETE FROM p WHERE id = 10001;
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "pid: 10001" is still referenced.*
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO p VALUES (10001), (10002);
+
+statement ok
+INSERT INTO c VALUES (10001);
+
+statement ok
+DELETE FROM c WHERE pid = 10001;
+
+statement ok
+DELETE FROM p WHERE id >= 10001;
+
+statement ok
+COMMIT;
+
+# TRUNCATE of the children, then of the parents
+statement ok
+BEGIN;
+
+statement ok
+TRUNCATE c;
+
+statement ok
+TRUNCATE p;
+
+statement ok
+COMMIT;
+
+query II
+SELECT (SELECT count(*) FROM p), (SELECT count(*) FROM c);
+----
+0	0
+
+# the same in autocommit statements
+statement ok
+INSERT INTO p VALUES (1), (2);
+
+statement ok
+INSERT INTO c VALUES (1), (2);
+
+statement ok
+DELETE FROM c;
+
+statement ok
+DELETE FROM p;
+
+query I
+SELECT count(*) FROM p;
+----
+0

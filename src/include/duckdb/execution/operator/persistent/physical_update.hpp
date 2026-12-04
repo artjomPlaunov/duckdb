@@ -16,6 +16,7 @@ namespace duckdb {
 class DataTable;
 class DuckTableEntry;
 class PhysicalMergeInto;
+class StatementDeletedRows;
 
 //! Physically update data in a table
 class PhysicalUpdate : public PhysicalOperator {
@@ -60,6 +61,8 @@ public:
 	bool IsSource() const override {
 		return true;
 	}
+	//! The deleted rows that foreign keys reference (after the sink)
+	optional_ptr<StatementDeletedRows> GetReferencedRows() const;
 
 public:
 	// Sink interface

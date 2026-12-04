@@ -11,6 +11,7 @@
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/statement_foreign_keys.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -44,6 +45,9 @@ public:
 		if (return_chunk) {
 			deleted_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 		}
+		if (StatementDeletedRows::IsReferenced(table)) {
+			referenced_rows = make_uniq<StatementDeletedRows>(context, table);
+		}
 	}
 
 	//! Protects deleted_rows and return_collection Combine()
@@ -59,6 +63,8 @@ public:
 	bool has_unique_indexes;
 	//! The first transaction-local row of the table that this statement appends
 	idx_t first_local_row;
+	//! The deleted rows that foreign keys reference, checked at the end of the statement
+	unique_ptr<StatementDeletedRows> referenced_rows;
 };
 
 class DeleteLocalState : public LocalSinkState {
@@ -102,6 +108,7 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 
 	auto &row_ids = chunk.data[row_id_index];
 	row_ids.Flatten();
+	l_state.delete_state->deleted_rows = g_state.referenced_rows.get();
 
 	// Fast path: no RETURNING and no unique indexes
 	if (!return_chunk && !g_state.has_unique_indexes) {
@@ -302,9 +309,17 @@ unique_ptr<GlobalSourceState> PhysicalDelete::GetGlobalSourceState(ClientContext
 	if (merge_into) {
 		merge_into->VerifyStatementConstraints(context);
 	} else {
-		table.VerifyStatementConstraints(context, sink_state->Cast<DeleteGlobalState>().first_local_row);
+		auto &g = sink_state->Cast<DeleteGlobalState>();
+		table.VerifyStatementConstraints(context, g.first_local_row, g.referenced_rows.get());
 	}
 	return make_uniq<DeleteSourceState>(*this);
+}
+
+optional_ptr<StatementDeletedRows> PhysicalDelete::GetReferencedRows() const {
+	if (!sink_state) {
+		return nullptr;
+	}
+	return sink_state->Cast<DeleteGlobalState>().referenced_rows.get();
 }
 
 unique_ptr<LocalSourceState> PhysicalDelete::GetLocalSourceState(ExecutionContext &, GlobalSourceState &) const {

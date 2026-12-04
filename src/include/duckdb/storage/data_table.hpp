@@ -59,6 +59,7 @@ struct ColumnSegmentInfoScanState;
 struct DataTableInfo;
 struct LocalAppendState;
 enum class AppendConstraintMode : uint8_t;
+class StatementDeletedRows;
 struct ParallelTableScanState;
 struct TableAppendState;
 class CommitDropState;
@@ -159,8 +160,9 @@ public:
 	//! The number of rows appended to the transaction-local storage of this table so far (deleted ones included)
 	idx_t GetLocalRowCount(ClientContext &context);
 	//! Verifies the constraints that are checked at the end of a statement, for the rows that the statement appended to
-	//! the transaction-local storage from the local row first_local_row on
-	void VerifyStatementConstraints(ClientContext &context, idx_t first_local_row);
+	//! the transaction-local storage from the local row first_local_row on, and the referenced rows it deleted
+	void VerifyStatementConstraints(ClientContext &context, idx_t first_local_row,
+	                                optional_ptr<StatementDeletedRows> deleted_rows = nullptr);
 	//! Merge a row group collection into the transaction-local storage
 	void LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection);
 	//! Create an optimistic row group collection for this table. Used for optimistically writing parallel appends.

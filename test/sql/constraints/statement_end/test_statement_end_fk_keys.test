@@ -1,0 +1,98 @@
+# name: test/sql/constraints/statement_end/test_statement_end_fk_keys.test
+# description: Multi-column and NULL keys, in autocommit and explicit transactions, and the row the error names
+# group: [statement_end]
+
+statement ok
+CREATE TABLE p (a INTEGER, b VARCHAR, PRIMARY KEY (a, b));
+
+statement ok
+CREATE TABLE c (x VARCHAR, y INTEGER, FOREIGN KEY (y, x) REFERENCES p (a, b));
+
+statement ok
+INSERT INTO p VALUES (1, 'one'), (2, 'two');
+
+# a key with a NULL part references nothing
+statement ok
+INSERT INTO c VALUES ('one', 1), (NULL, 7), ('seven', NULL), (NULL, NULL);
+
+statement error
+INSERT INTO c SELECT CASE WHEN i = 3000 THEN 'three' ELSE 'one' END, CASE WHEN i >= 3000 THEN 3 ELSE 1 END FROM range(5000) t(i);
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "a: 3, b: three" does not exist in the referenced table.*
+
+statement error
+DELETE FROM p WHERE a = 1;
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "y: 1, x: one" is still referenced.*
+
+statement ok
+DELETE FROM p WHERE a = 2;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO p VALUES (3, 'three');
+
+statement ok
+INSERT INTO c VALUES ('three', 3);
+
+statement error
+INSERT INTO c VALUES ('three', 3), ('four', 4);
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "a: 4, b: four" does not exist in the referenced table.*
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO p VALUES (3, 'three');
+
+statement ok
+INSERT INTO c VALUES ('three', 3);
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM c WHERE y = 3;
+----
+1
+
+# the first violating row in row order, across chunks: committed before transaction-local rows
+statement ok
+CREATE TABLE p2 (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c2 (pid INTEGER REFERENCES p2 (id));
+
+statement ok
+INSERT INTO p2 SELECT i FROM range(10000) t(i);
+
+statement ok
+INSERT INTO c2 VALUES (9000), (100);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO p2 VALUES (20000);
+
+statement ok
+INSERT INTO c2 VALUES (20000);
+
+statement error
+DELETE FROM p2 WHERE id = 20000 OR id >= 50;
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "pid: 100" is still referenced.*
+
+statement ok
+ROLLBACK;
+
+statement error
+INSERT INTO c2 SELECT CASE WHEN i IN (4000, 6000) THEN -i ELSE i END FROM range(10000) t(i);
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "id: -4000" does not exist in the referenced table.*

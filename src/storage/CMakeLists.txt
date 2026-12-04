@@ -36,6 +36,7 @@ add_library_unity(
   single_file_block_manager.cpp
   storage_index.cpp
   storage_info.cpp
+  statement_foreign_keys.cpp
   storage_lock.cpp
   wal_replay.cpp)
 set(ALL_OBJECT_FILES

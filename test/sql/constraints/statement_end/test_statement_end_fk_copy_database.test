@@ -1,0 +1,54 @@
+# name: test/sql/constraints/statement_end/test_statement_end_fk_copy_database.test
+# description: COPY FROM DATABASE of tables with foreign keys, self-references in any row order
+# group: [statement_end]
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INTEGER REFERENCES p (id));
+
+statement ok
+CREATE TABLE s (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES s (id));
+
+statement ok
+INSERT INTO p SELECT i FROM range(5000) t(i);
+
+statement ok
+INSERT INTO c SELECT i % 5000 FROM range(20000) t(i);
+
+statement ok
+INSERT INTO s SELECT i, NULL FROM range(5000) t(i);
+
+# children before their parents in row order
+statement ok
+UPDATE s SET parent = 4999 - id;
+
+statement ok
+INSERT INTO s SELECT i, i + 1 FROM range(10000, 20000) t(i) WHERE i < 19999 UNION ALL SELECT 19999, NULL;
+
+statement ok
+ATTACH ':memory:' AS copy_db;
+
+statement ok
+COPY FROM DATABASE memory TO copy_db;
+
+query III
+SELECT (SELECT count(*) FROM copy_db.p), (SELECT count(*) FROM copy_db.c), (SELECT count(*) FROM copy_db.s);
+----
+5000	20000	15000
+
+query I
+SELECT count(*) FROM copy_db.s WHERE parent IS NOT NULL AND parent NOT IN (SELECT id FROM copy_db.s);
+----
+0
+
+statement error
+INSERT INTO copy_db.c VALUES (5000);
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "id: 5000" does not exist in the referenced table.*
+
+statement error
+DELETE FROM copy_db.p WHERE id = 7;
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "pid: 7" is still referenced.*

@@ -1,0 +1,66 @@
+# name: test/sql/constraints/statement_end/test_statement_end_fk_wal_replay.test
+# description: A key of a deleted row that WAL replay left in the index of the referenced table holds no child
+# group: [statement_end]
+
+require skip_reload
+
+load __TEST_DIR__/statement_end_fk_wal_replay.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+CREATE TABLE p (id INTEGER);
+
+statement ok
+INSERT INTO p VALUES (1), (2);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM p WHERE id = 1;
+
+statement ok
+ALTER TABLE p ADD PRIMARY KEY (id);
+
+statement ok
+COMMIT;
+
+restart
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+CREATE TABLE c (pid INTEGER REFERENCES p (id));
+
+statement error
+INSERT INTO c VALUES (1);
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "id: 1" does not exist in the referenced table.*
+
+statement ok
+BEGIN;
+
+statement error
+INSERT INTO c VALUES (2), (1);
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "id: 1" does not exist in the referenced table.*
+
+statement ok
+ROLLBACK;
+
+statement ok
+INSERT INTO c VALUES (2);
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p);
+----
+0

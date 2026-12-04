@@ -15,6 +15,7 @@
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/statement_foreign_keys.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
@@ -60,11 +61,15 @@ PhysicalUpdate::PhysicalUpdate(PhysicalPlan &physical_plan, vector<LogicalType> 
 //===--------------------------------------------------------------------===//
 class UpdateGlobalState : public GlobalSinkState {
 public:
-	explicit UpdateGlobalState(ClientContext &context, DataTable &table, const vector<LogicalType> &return_types,
-	                           bool update_is_del_and_insert, const vector<unique_ptr<Expression>> &expressions)
+	explicit UpdateGlobalState(ClientContext &context, DuckTableEntry &tableref, DataTable &table,
+	                           const vector<LogicalType> &return_types, bool update_is_del_and_insert,
+	                           const vector<unique_ptr<Expression>> &expressions)
 	    : updated_count(0), return_collection(context, return_types), first_local_row(table.GetLocalRowCount(context)) {
 		if (update_is_del_and_insert) {
 			updated_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
+			if (StatementDeletedRows::IsReferenced(tableref)) {
+				referenced_rows = make_uniq<StatementDeletedRows>(context, tableref);
+			}
 			return;
 		}
 		// in-place updates are staged (followed by their row ids) and applied sorted by row id
@@ -94,6 +99,8 @@ public:
 	ColumnDataCollection return_collection;
 	//! The first transaction-local row of the table that this statement appends
 	idx_t first_local_row;
+	//! The deleted rows that foreign keys reference, checked at the end of the statement
+	unique_ptr<StatementDeletedRows> referenced_rows;
 	//! The types of the staged in-place updates: the updated columns followed by the row ids
 	vector<LogicalType> staged_types;
 	//! Sorts the staged in-place updates of each thread by row id
@@ -313,6 +320,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 
 	auto &delete_state = l_state.GetDeleteState(table, tableref, context.client);
+	delete_state.deleted_rows = g_state.referenced_rows.get();
 	table.Delete(delete_state, context.client, tableref, del_row_ids, update_count);
 
 	// Arrange the columns in the standard table order, then validate + set the cardinality from the referenced
@@ -339,7 +347,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 }
 
 unique_ptr<GlobalSinkState> PhysicalUpdate::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<UpdateGlobalState>(context, table, GetTypes(), update_is_del_and_insert, expressions);
+	return make_uniq<UpdateGlobalState>(context, tableref, table, GetTypes(), update_is_del_and_insert, expressions);
 }
 
 unique_ptr<LocalSinkState> PhysicalUpdate::GetLocalSinkState(ExecutionContext &context) const {
@@ -472,9 +480,17 @@ unique_ptr<GlobalSourceState> PhysicalUpdate::GetGlobalSourceState(ClientContext
 	if (merge_into) {
 		merge_into->VerifyStatementConstraints(context);
 	} else {
-		table.VerifyStatementConstraints(context, sink_state->Cast<UpdateGlobalState>().first_local_row);
+		auto &g = sink_state->Cast<UpdateGlobalState>();
+		table.VerifyStatementConstraints(context, g.first_local_row, g.referenced_rows.get());
 	}
 	return make_uniq<UpdateSourceState>(*this);
+}
+
+optional_ptr<StatementDeletedRows> PhysicalUpdate::GetReferencedRows() const {
+	if (!sink_state) {
+		return nullptr;
+	}
+	return sink_state->Cast<UpdateGlobalState>().referenced_rows.get();
 }
 
 ProgressData PhysicalUpdate::GetProgress(ClientContext &context, GlobalSourceState &gstate) const {
