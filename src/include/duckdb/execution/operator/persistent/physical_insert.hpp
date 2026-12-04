@@ -21,6 +21,7 @@
 #include "duckdb/execution/row_id_deduplicator.hpp"
 
 namespace duckdb {
+class PhysicalMergeInto;
 class SchemaCatalogEntry;
 class TableCatalogEntry;
 
@@ -36,6 +37,8 @@ public:
 	DuckTableEntry &table;
 	idx_t insert_count;
 	ColumnDataCollection return_collection;
+	//! The first transaction-local row of the table that this statement appends
+	idx_t first_local_row;
 	//! Leftover thread-local collections (smaller than a row group) that are compacted and merged in Finalize.
 	vector<PhysicalIndex> unmerged_collections;
 };
@@ -119,6 +122,10 @@ public:
 	unordered_set<column_t> conflict_target;
 	//! True, if the INSERT OR REPLACE requires delete + insert.
 	bool update_is_del_and_insert;
+	//! When the unique keys are probed: per chunk to resolve conflicts, else at the end of the statement
+	AppendConstraintMode constraint_mode;
+	//! The MERGE INTO that this insert is an action of, which verifies the statement's constraints
+	optional_ptr<const PhysicalMergeInto> merge_into;
 
 	// Column ids from the original table to fetch
 	vector<StorageIndex> columns_to_fetch;

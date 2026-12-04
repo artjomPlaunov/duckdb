@@ -84,6 +84,8 @@ enum class AlterType : uint8_t;
 
 enum class AlterViewType : uint8_t;
 
+enum class AppendConstraintMode : uint8_t;
+
 enum class AppenderType : uint8_t;
 
 enum class ArrowArrayPhysicalType : uint8_t;
@@ -814,6 +816,9 @@ const char* EnumUtil::ToChars<AlterType>(AlterType value);
 
 template<>
 const char* EnumUtil::ToChars<AlterViewType>(AlterViewType value);
+
+template<>
+const char* EnumUtil::ToChars<AppendConstraintMode>(AppendConstraintMode value);
 
 template<>
 const char* EnumUtil::ToChars<AppenderType>(AppenderType value);
@@ -1871,6 +1876,9 @@ AlterType EnumUtil::FromString<AlterType>(const char *value);
 
 template<>
 AlterViewType EnumUtil::FromString<AlterViewType>(const char *value);
+
+template<>
+AppendConstraintMode EnumUtil::FromString<AppendConstraintMode>(const char *value);
 
 template<>
 AppenderType EnumUtil::FromString<AppenderType>(const char *value);

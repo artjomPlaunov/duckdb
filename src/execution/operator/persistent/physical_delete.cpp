@@ -8,6 +8,7 @@
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
@@ -32,7 +33,8 @@ class DeleteGlobalState : public GlobalSinkState {
 public:
 	explicit DeleteGlobalState(ClientContext &context, const vector<LogicalType> &return_types, DuckTableEntry &table,
 	                           const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool return_chunk)
-	    : deleted_count(0), return_collection(context, return_types), has_unique_indexes(false) {
+	    : deleted_count(0), return_collection(context, return_types), has_unique_indexes(false),
+	      first_local_row(table.GetStorage().GetLocalRowCount(context)) {
 		// We need to append deletes to the local delete-ART.
 		auto &storage = table.GetStorage();
 		if (storage.HasUniqueIndexes()) {
@@ -55,6 +57,8 @@ public:
 	unique_ptr<RowIdDeduplicator> deleted_rows DUCKDB_GUARDED_BY(return_lock);
 	LocalAppendState delete_index_append_state;
 	bool has_unique_indexes;
+	//! The first transaction-local row of the table that this statement appends
+	idx_t first_local_row;
 };
 
 class DeleteLocalState : public LocalSinkState {
@@ -294,6 +298,12 @@ public:
 };
 
 unique_ptr<GlobalSourceState> PhysicalDelete::GetGlobalSourceState(ClientContext &context) const {
+	// the end of the statement: before any row is returned
+	if (merge_into) {
+		merge_into->VerifyStatementConstraints(context);
+	} else {
+		table.VerifyStatementConstraints(context, sink_state->Cast<DeleteGlobalState>().first_local_row);
+	}
 	return make_uniq<DeleteSourceState>(*this);
 }
 

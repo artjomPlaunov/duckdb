@@ -1,5 +1,10 @@
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/operator/persistent/physical_batch_insert.hpp"
+#include "duckdb/execution/operator/persistent/physical_delete.hpp"
+#include "duckdb/execution/operator/persistent/physical_insert.hpp"
+#include "duckdb/execution/operator/persistent/physical_update.hpp"
+#include "duckdb/storage/data_table.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -168,6 +173,19 @@ void PhysicalMergeInto::PlanAction(PhysicalPlan &physical_plan, MergeActionCondi
 		return;
 	}
 	action_pipeline_count++;
+	switch (action.op->type) {
+	case PhysicalOperatorType::INSERT:
+		action.op->Cast<PhysicalInsert>().merge_into = this;
+		break;
+	case PhysicalOperatorType::UPDATE:
+		action.op->Cast<PhysicalUpdate>().merge_into = this;
+		break;
+	case PhysicalOperatorType::DELETE_OPERATOR:
+		action.op->Cast<PhysicalDelete>().merge_into = this;
+		break;
+	default:
+		break;
+	}
 
 	auto &input = children[0].get();
 	if (!action.source) {
@@ -348,10 +366,33 @@ public:
 	}
 };
 
+//! The table that the operator of a DuckDB action writes
+static optional_ptr<DuckTableEntry> GetActionTable(PhysicalOperator &op) {
+	switch (op.type) {
+	case PhysicalOperatorType::INSERT:
+		return op.Cast<PhysicalInsert>().insert_table;
+	case PhysicalOperatorType::BATCH_INSERT:
+		return op.Cast<PhysicalBatchInsert>().insert_table;
+	case PhysicalOperatorType::UPDATE:
+		return &op.Cast<PhysicalUpdate>().tableref;
+	case PhysicalOperatorType::DELETE_OPERATOR:
+		return &op.Cast<PhysicalDelete>().tableref;
+	default:
+		return nullptr;
+	}
+}
+
 class MergeIntoGlobalState : public GlobalSinkState {
 public:
 	MergeIntoGlobalState(ClientContext &context, const PhysicalMergeInto &op) : op(op) {
 		merged_count = 0;
+		for (auto &action : op.actions) {
+			if (action->op && !table) {
+				table = GetActionTable(*action->op);
+			}
+		}
+		// the actions append only the rows that the merge into pushes to them
+		first_local_row = table ? table->GetStorage().GetLocalRowCount(context) : 0;
 		for (auto &action : op.actions) {
 			shared_ptr<PipelineBroadcastExchange> exchange;
 			if (action->source) {
@@ -374,6 +415,12 @@ public:
 	}
 
 	const PhysicalMergeInto &op;
+	//! The target table, if the actions are run by DuckDB operators
+	optional_ptr<DuckTableEntry> table;
+	//! The first transaction-local row of the table that the actions append
+	idx_t first_local_row;
+	mutex verify_lock;
+	bool verified = false;
 	//! The exchange of every action - NULL for actions that have no operator to push data into
 	vector<shared_ptr<PipelineBroadcastExchange>> exchanges;
 	atomic<idx_t> merged_count;
@@ -567,8 +614,20 @@ SinkFinalizeType PhysicalMergeInto::Finalize(Pipeline &pipeline, Event &event, C
 //===--------------------------------------------------------------------===//
 // Source
 //===--------------------------------------------------------------------===//
+void PhysicalMergeInto::VerifyStatementConstraints(ClientContext &context) const {
+	auto &g = sink_state->Cast<MergeIntoGlobalState>();
+	lock_guard<mutex> guard(g.verify_lock);
+	if (g.verified || !g.table) {
+		return;
+	}
+	g.table->GetStorage().VerifyStatementConstraints(context, g.first_local_row);
+	g.verified = true;
+}
+
 SourceResultType PhysicalMergeInto::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                     OperatorSourceInput &input) const {
+	// the end of the statement
+	VerifyStatementConstraints(context.client);
 	if (return_chunk) {
 		// the merge into is only a source if there are no actions that emit any data
 		return SourceResultType::FINISHED;

@@ -256,6 +256,7 @@
 #include "duckdb/storage/storage_index.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/storage_options.hpp"
+#include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/chunk_info.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
@@ -766,6 +767,24 @@ const char* EnumUtil::ToChars<AlterViewType>(AlterViewType value) {
 template<>
 AlterViewType EnumUtil::FromString<AlterViewType>(const char *value) {
 	return static_cast<AlterViewType>(StringUtil::StringToEnum(GetAlterViewTypeValues(), 2, "AlterViewType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetAppendConstraintModeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(AppendConstraintMode::PER_CHUNK), "PER_CHUNK" },
+		{ static_cast<uint32_t>(AppendConstraintMode::STATEMENT_END), "STATEMENT_END" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<AppendConstraintMode>(AppendConstraintMode value) {
+	return StringUtil::EnumToString(GetAppendConstraintModeValues(), 2, "AppendConstraintMode", static_cast<uint32_t>(value));
+}
+
+template<>
+AppendConstraintMode EnumUtil::FromString<AppendConstraintMode>(const char *value) {
+	return static_cast<AppendConstraintMode>(StringUtil::StringToEnum(GetAppendConstraintModeValues(), 2, "AppendConstraintMode", value));
 }
 
 const StringUtil::EnumStringLiteral *GetAppenderTypeValues() {

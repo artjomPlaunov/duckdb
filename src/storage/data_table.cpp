@@ -930,8 +930,10 @@ void DataTable::VerifyNewConstraint(ClientContext &context, LocalStorage &local_
 }
 
 void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, ClientContext &context, DataChunk &chunk,
-                                        optional_ptr<LocalTableStorage> storage,
-                                        optional_ptr<ConflictManager> manager) {
+                                        optional_ptr<LocalTableStorage> storage, optional_ptr<ConflictManager> manager,
+                                        AppendConstraintMode constraint_mode) {
+	// conflicts are resolved per chunk
+	D_ASSERT(!manager || constraint_mode == AppendConstraintMode::PER_CHUNK);
 	auto &table = constraint_state.table;
 	if (table.HasGeneratedColumns()) {
 		// Verify the generated columns against the inserted values.
@@ -1009,7 +1011,8 @@ string DataTable::TableModification() const {
 }
 
 void DataTable::InitializeLocalAppend(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
-                                      const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
+                                      const vector<unique_ptr<BoundConstraint>> &bound_constraints,
+                                      AppendConstraintMode constraint_mode) {
 	if (!IsMainTable()) {
 		throw TransactionException("Transaction conflict: attempting to insert into table %s but it has been %s by "
 		                           "a different transaction",
@@ -1018,6 +1021,7 @@ void DataTable::InitializeLocalAppend(LocalAppendState &state, DuckTableEntry &t
 	auto &local_storage = LocalStorage::Get(context, db);
 	local_storage.InitializeAppend(context.GetContext(), state, *this, table);
 	state.constraint_state = InitializeConstraintState(table, bound_constraints);
+	state.constraint_mode = constraint_mode;
 }
 
 void DataTable::InitializeLocalStorage(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
@@ -1051,7 +1055,7 @@ void DataTable::LocalAppend(LocalAppendState &state, DuckTableEntry &table_entry
 	// This happens only for the global indexes.
 	if (!unsafe) {
 		auto &constraint_state = *state.constraint_state;
-		VerifyAppendConstraints(constraint_state, context, chunk, *state.storage, nullptr);
+		VerifyAppendConstraints(constraint_state, context, chunk, *state.storage, nullptr, state.constraint_mode);
 	}
 
 	// Append to the transaction-local data.
@@ -1059,9 +1063,10 @@ void DataTable::LocalAppend(LocalAppendState &state, DuckTableEntry &table_entry
 }
 
 void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
-                            const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool unsafe) {
+                            const vector<unique_ptr<BoundConstraint>> &bound_constraints,
+                            AppendConstraintMode constraint_mode, bool unsafe) {
 	LocalAppendState append_state;
-	InitializeLocalAppend(append_state, table, context, bound_constraints);
+	InitializeLocalAppend(append_state, table, context, bound_constraints, constraint_mode);
 	LocalAppend(append_state, table, context, chunk, unsafe);
 	FinalizeLocalAppend(append_state);
 }
@@ -1101,7 +1106,7 @@ void DataTable::LocalWALAppend(DuckTableEntry &table, ClientContext &context, Da
                                const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
 	LocalAppendState append_state;
 	auto &storage = table.GetStorage();
-	storage.InitializeLocalAppend(append_state, table, context, bound_constraints);
+	storage.InitializeLocalAppend(append_state, table, context, bound_constraints, AppendConstraintMode::PER_CHUNK);
 
 	storage.LocalAppend(append_state, table, context, chunk, true);
 	append_state.storage->index_append_mode = IndexAppendMode::INSERT_DUPLICATES;
@@ -1110,10 +1115,10 @@ void DataTable::LocalWALAppend(DuckTableEntry &table, ClientContext &context, Da
 
 void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
                             const vector<unique_ptr<BoundConstraint>> &bound_constraints, Vector &row_ids,
-                            DataChunk &delete_chunk) {
+                            DataChunk &delete_chunk, AppendConstraintMode constraint_mode) {
 	LocalAppendState append_state;
 	auto &storage = table.GetStorage();
-	storage.InitializeLocalAppend(append_state, table, context, bound_constraints);
+	storage.InitializeLocalAppend(append_state, table, context, bound_constraints, constraint_mode);
 	append_state.storage->AppendToDeleteIndexes(row_ids, delete_chunk);
 
 	storage.LocalAppend(append_state, table, context, chunk, false);
@@ -1122,10 +1127,10 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataC
 
 void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, ColumnDataCollection &collection,
                             const vector<unique_ptr<BoundConstraint>> &bound_constraints,
-                            optional_ptr<const vector<LogicalIndex>> column_ids) {
+                            optional_ptr<const vector<LogicalIndex>> column_ids, AppendConstraintMode constraint_mode) {
 	LocalAppendState append_state;
 	auto &storage = table.GetStorage();
-	storage.InitializeLocalAppend(append_state, table, context, bound_constraints);
+	storage.InitializeLocalAppend(append_state, table, context, bound_constraints, constraint_mode);
 
 	if (!column_ids || column_ids->empty()) {
 		for (auto &chunk : collection.Chunks()) {
@@ -1176,6 +1181,19 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, Colum
 		result.Reset();
 	}
 	storage.FinalizeLocalAppend(append_state);
+}
+
+idx_t DataTable::GetLocalRowCount(ClientContext &context) {
+	auto storage = LocalStorage::Get(context, db).GetStorage(*this);
+	if (!storage) {
+		return 0;
+	}
+	auto flush_key = storage->LockShared();
+	return storage->GetCollection().GetNextRowId();
+}
+
+void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_local_row) {
+	// no constraint is checked at the end of a statement yet
 }
 
 void DataTable::AppendLock(DuckTransaction &transaction, TableAppendState &state) {

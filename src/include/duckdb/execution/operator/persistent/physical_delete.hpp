@@ -14,6 +14,7 @@
 namespace duckdb {
 class DataTable;
 class DuckTableEntry;
+class PhysicalMergeInto;
 
 //! Physically delete data from a table
 class PhysicalDelete : public PhysicalOperator {
@@ -31,6 +32,8 @@ public:
 	idx_t row_id_index;
 	bool return_chunk;
 	vector<idx_t> return_columns;
+	//! The MERGE INTO that this delete is an action of, which verifies the statement's constraints
+	optional_ptr<const PhysicalMergeInto> merge_into;
 
 public:
 	// Source interface

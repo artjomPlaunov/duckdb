@@ -125,8 +125,17 @@ struct ConstraintState {
 	const vector<unique_ptr<BoundConstraint>> &bound_constraints;
 };
 
+//! When the unique keys of the rows appended to the transaction-local storage are probed in the table's indexes
+enum class AppendConstraintMode : uint8_t {
+	//! With every appended chunk: where there is no operator end, or the conflicts are resolved per row
+	PER_CHUNK = 0,
+	//! Once at the end of the statement, by DataTable::VerifyStatementConstraints
+	STATEMENT_END = 1
+};
+
 struct LocalAppendState {
 	TableAppendState append_state;
+	AppendConstraintMode constraint_mode = AppendConstraintMode::PER_CHUNK;
 	//! Keeps the storage alive: an ALTER of another connection can replace it in the local storage
 	shared_ptr<LocalTableStorage> storage;
 	//! The context of the operation that appends (the local storage can outlive the connection that created it)

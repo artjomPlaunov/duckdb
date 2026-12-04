@@ -1,0 +1,102 @@
+# name: test/sql/constraints/statement_end/test_statement_end_on_conflict.test
+# description: ON CONFLICT and INSERT OR REPLACE keep resolving their conflicts per chunk
+# group: [statement_end]
+
+statement ok
+SET threads = 4;
+
+foreach preserve_order true false
+
+statement ok
+SET preserve_insertion_order = ${preserve_order};
+
+statement ok
+CREATE OR REPLACE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO t SELECT i, 0 FROM range(3000) r(i);
+
+# duplicates across statements
+statement ok
+INSERT INTO t SELECT i, 1 FROM range(2000, 6000) r(i) ON CONFLICT DO NOTHING;
+
+query III
+SELECT count(*), sum(v), max(id) FROM t;
+----
+6000	3000	5999
+
+statement ok
+INSERT OR IGNORE INTO t SELECT i, 1 FROM range(5000, 7000) r(i);
+
+query III
+SELECT count(*), sum(v), max(id) FROM t;
+----
+7000	4000	6999
+
+# duplicates across chunks of one statement
+statement ok
+INSERT INTO t SELECT i % 3000 + 10000, 2 FROM range(6000) r(i) ON CONFLICT DO NOTHING;
+
+query III
+SELECT count(*), sum(v), count(*) FILTER (WHERE id >= 10000) FROM t;
+----
+10000	10000	3000
+
+statement error
+INSERT INTO t SELECT i % 3000 + 50000, 0 FROM range(6000) r(i);
+----
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "50000".*
+
+# the rows of a later chunk do not update the rows again (out of scope here)
+statement ok
+INSERT INTO t SELECT i % 3000 + 10000, i FROM range(6000) r(i) ON CONFLICT DO UPDATE SET v = excluded.v;
+
+query II
+SELECT count(*), sum(v) FROM t WHERE id >= 10000;
+----
+3000	4498500
+
+statement ok
+INSERT INTO t SELECT i, 5 FROM range(6000, 8000) r(i) ON CONFLICT DO UPDATE SET v = excluded.v;
+
+query III
+SELECT count(*), sum(v), max(id) FILTER (WHERE id < 10000) FROM t;
+----
+11000	4511500	7999
+
+statement ok
+INSERT OR REPLACE INTO t SELECT i, 6 FROM range(0, 4000) r(i);
+
+query III
+SELECT count(*), sum(v), count(*) FILTER (WHERE v = 6 AND id < 10000) FROM t;
+----
+11000	4534500	4000
+
+# conflicts with the transaction's own rows, across statements
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t SELECT i, 0 FROM range(20000, 23000) r(i);
+
+statement ok
+INSERT INTO t SELECT i, 1 FROM range(22000, 25000) r(i) ON CONFLICT DO NOTHING;
+
+statement ok
+INSERT INTO t SELECT i, 2 FROM range(24000, 26000) r(i) ON CONFLICT DO UPDATE SET v = excluded.v;
+
+statement ok
+INSERT OR REPLACE INTO t SELECT i, 3 FROM range(25000, 27000) r(i);
+
+statement ok
+COMMIT;
+
+query IIII
+SELECT count(*), sum(v), count(*) FILTER (WHERE v = 3), max(id) FROM t WHERE id >= 20000;
+----
+7000	9000	2000	26999
+
+statement ok
+DROP TABLE t;
+
+endloop
