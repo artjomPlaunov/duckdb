@@ -573,8 +573,8 @@ bool ForeignKeyCheck::HasMissingParentKeys(ClientContext &context, DuckTableEntr
 	auto &transaction = DuckTransaction::Get(context, child.ParentCatalog());
 	auto &parent = GetPartner(transaction, child, foreign_key);
 	DataChunk keys;
-	MapKeyColumns(chunk, foreign_key.fk_keys, foreign_key.pk_keys, parent->GetStorage().GetTypes(), keys);
-	return FindMissingKey(transaction, *parent, foreign_key, keys).IsValid();
+	MapKeyColumns(chunk, foreign_key.fk_keys, foreign_key.pk_keys, parent.GetStorage().GetTypes(), keys);
+	return FindMissingKey(transaction, parent, foreign_key, keys).IsValid();
 }
 
 void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
