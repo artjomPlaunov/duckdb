@@ -1,5 +1,9 @@
 #include "catch.hpp"
 #include "duckdb/main/appender.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "test_helpers.hpp"
 
 #include <vector>
@@ -23,4 +27,66 @@ TEST_CASE("Abort appender due to primary key conflict", "[appender]") {
 
 	result = con.Query("SELECT * FROM integers");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+
+static string FlushError(BaseAppender &appender) {
+	try {
+		appender.Flush();
+	} catch (std::exception &ex) {
+		return ErrorData(ex).Message();
+	}
+	return string();
+}
+
+TEST_CASE("Appenders report primary key conflicts", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE integers(i INTEGER PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO integers VALUES (5000)"));
+
+	// the public appender appends through a statement, which checks the keys at its end
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	{
+		Appender appender(con, "integers");
+		for (int32_t i = 0; i < 6000; i++) {
+			appender.BeginRow();
+			appender.Append<int32_t>(i);
+			appender.EndRow();
+		}
+		auto message = FlushError(appender);
+		REQUIRE(StringUtil::Contains(message, "Duplicate key \"i: 5000\" violates primary key constraint"));
+	}
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	{
+		Appender appender(con, "integers");
+		for (int32_t i = 0; i < 3000; i++) {
+			appender.BeginRow();
+			appender.Append<int32_t>(i % 2500);
+			appender.EndRow();
+		}
+		auto message = FlushError(appender);
+		REQUIRE(StringUtil::Contains(message, "PRIMARY KEY or UNIQUE constraint violation: duplicate key \"0\""));
+	}
+
+	// the internal appender has no statement end: it checks the keys of every chunk it appends
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	con.context->RunFunctionInTransaction([&]() {
+		auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("integers"));
+		InternalAppender appender(*con.context, table);
+		for (int32_t i = 0; i < 6000; i++) {
+			appender.BeginRow();
+			appender.Append<int32_t>(i);
+			appender.EndRow();
+		}
+		auto message = FlushError(appender);
+		REQUIRE(StringUtil::Contains(message, "Duplicate key \"i: 5000\" violates primary key constraint"));
+	});
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	auto result = con.Query("SELECT count(*), min(i), max(i) FROM integers");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(CHECK_COLUMN(result, 1, {5000}));
+	REQUIRE(CHECK_COLUMN(result, 2, {5000}));
 }

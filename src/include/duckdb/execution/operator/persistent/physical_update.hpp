@@ -15,6 +15,7 @@
 namespace duckdb {
 class DataTable;
 class DuckTableEntry;
+class PhysicalMergeInto;
 
 //! Physically update data in a table
 class PhysicalUpdate : public PhysicalOperator {
@@ -43,6 +44,8 @@ public:
 	vector<idx_t> old_row_columns;
 	//! Set to true, if we are updating an index column.
 	bool index_update;
+	//! The MERGE INTO that this update is an action of, which verifies the statement's constraints
+	optional_ptr<const PhysicalMergeInto> merge_into;
 
 public:
 	InsertionOrderPreservingMap<string> ParamsToString() const override;

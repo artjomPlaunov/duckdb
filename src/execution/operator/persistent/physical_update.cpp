@@ -9,6 +9,7 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/thread_context.hpp"
@@ -59,9 +60,9 @@ PhysicalUpdate::PhysicalUpdate(PhysicalPlan &physical_plan, vector<LogicalType> 
 //===--------------------------------------------------------------------===//
 class UpdateGlobalState : public GlobalSinkState {
 public:
-	explicit UpdateGlobalState(ClientContext &context, const vector<LogicalType> &return_types,
+	explicit UpdateGlobalState(ClientContext &context, DataTable &table, const vector<LogicalType> &return_types,
 	                           bool update_is_del_and_insert, const vector<unique_ptr<Expression>> &expressions)
-	    : updated_count(0), return_collection(context, return_types) {
+	    : updated_count(0), return_collection(context, return_types), first_local_row(table.GetLocalRowCount(context)) {
 		if (update_is_del_and_insert) {
 			updated_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 			return;
@@ -91,6 +92,8 @@ public:
 	atomic<idx_t> updated_count;
 	unique_ptr<RowIdDeduplicator> updated_rows;
 	ColumnDataCollection return_collection;
+	//! The first transaction-local row of the table that this statement appends
+	idx_t first_local_row;
 	//! The types of the staged in-place updates: the updated columns followed by the row ids
 	vector<LogicalType> staged_types;
 	//! Sorts the staged in-place updates of each thread by row id
@@ -319,7 +322,8 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 	mock_chunk.CheckCardinality(update_count);
 
-	table.LocalAppend(tableref, context.client, mock_chunk, bound_constraints, del_row_ids, delete_chunk);
+	table.LocalAppend(tableref, context.client, mock_chunk, bound_constraints, del_row_ids, delete_chunk,
+	                  AppendConstraintMode::STATEMENT_END);
 	if (return_chunk) {
 		if (capture_old_rows) {
 			// Apply the dedup/del+insert selection vector to the OLD columns so they line up with the NEW image.
@@ -335,7 +339,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 }
 
 unique_ptr<GlobalSinkState> PhysicalUpdate::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<UpdateGlobalState>(context, GetTypes(), update_is_del_and_insert, expressions);
+	return make_uniq<UpdateGlobalState>(context, table, GetTypes(), update_is_del_and_insert, expressions);
 }
 
 unique_ptr<LocalSinkState> PhysicalUpdate::GetLocalSinkState(ExecutionContext &context) const {
@@ -464,6 +468,12 @@ public:
 };
 
 unique_ptr<GlobalSourceState> PhysicalUpdate::GetGlobalSourceState(ClientContext &context) const {
+	// the end of the statement: before any row is returned
+	if (merge_into) {
+		merge_into->VerifyStatementConstraints(context);
+	} else {
+		table.VerifyStatementConstraints(context, sink_state->Cast<UpdateGlobalState>().first_local_row);
+	}
 	return make_uniq<UpdateSourceState>(*this);
 }
 

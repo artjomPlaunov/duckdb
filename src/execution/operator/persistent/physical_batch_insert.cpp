@@ -70,7 +70,8 @@ class BatchInsertGlobalState : public GlobalSinkState {
 public:
 	BatchInsertGlobalState(ClientContext &context, DuckTableEntry &table, const idx_t minimum_memory_per_thread)
 	    : memory_manager(context, minimum_memory_per_thread), table(table), insert_count(0),
-	      optimistically_written(false), minimum_memory_per_thread(minimum_memory_per_thread) {
+	      optimistically_written(false), minimum_memory_per_thread(minimum_memory_per_thread),
+	      first_local_row(table.GetStorage().GetLocalRowCount(context)) {
 		row_group_size = table.GetStorage().GetRowGroupSize();
 		table.GetStorage().BindIndexes(context);
 	}
@@ -85,6 +86,8 @@ public:
 	idx_t next_start = 0;
 	atomic<bool> optimistically_written;
 	idx_t minimum_memory_per_thread;
+	//! The first transaction-local row of the table that this statement appends
+	idx_t first_local_row;
 
 	bool ReadyToMerge(const idx_t count) const;
 	void ScheduleMergeTasks(ClientContext &context, const idx_t min_batch_index);
@@ -480,7 +483,7 @@ SinkResultType PhysicalBatchInsert::Sink(ExecutionContext &context, DataChunk &i
 	auto &local_storage = LocalStorage::Get(context.client, storage.db);
 	auto local_table_storage = local_storage.GetStorage(table.GetStorage());
 	storage.VerifyAppendConstraints(*lstate.constraint_state, context.client, insert_chunk, local_table_storage,
-	                                nullptr);
+	                                nullptr, AppendConstraintMode::STATEMENT_END);
 
 	auto &optimistic_collection = table.GetStorage().GetOptimisticCollection(context.client, lstate.collection_index);
 	auto &collection = *optimistic_collection.collection;
@@ -600,7 +603,8 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 	// We are writing a small amount of data to disk.
 	// Thus, we append directly to the transaction local storage.
 	LocalAppendState append_state;
-	data_table.InitializeLocalAppend(append_state, table, context, bound_constraints);
+	data_table.InitializeLocalAppend(append_state, table, context, bound_constraints,
+	                                 AppendConstraintMode::STATEMENT_END);
 	auto &transaction = DuckTransaction::Get(context, table.catalog);
 	for (auto &entry : g_state.collections) {
 		if (entry.type != RowGroupBatchType::NOT_FLUSHED) {
@@ -629,6 +633,8 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 SourceResultType PhysicalBatchInsert::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                       OperatorSourceInput &input) const {
 	auto &insert_gstate = sink_state->Cast<BatchInsertGlobalState>();
+	// the end of the statement
+	insert_gstate.table.GetStorage().VerifyStatementConstraints(context.client, insert_gstate.first_local_row);
 
 	chunk.data[0].Append(Value::BIGINT(NumericCast<int64_t>(insert_gstate.insert_count)));
 

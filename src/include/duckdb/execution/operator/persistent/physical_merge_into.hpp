@@ -144,6 +144,9 @@ public:
 		return parallel;
 	}
 
+	//! Verifies the constraints of the statement once, at its end: after all actions, before any row is returned
+	void VerifyStatementConstraints(ClientContext &context) const;
+
 public:
 	void BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline) override;
 	vector<const_reference<PhysicalOperator>> GetSources() const override;
