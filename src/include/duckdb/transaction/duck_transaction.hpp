@@ -17,7 +17,6 @@
 
 namespace duckdb {
 class CommitDropState;
-struct DataTableInfo;
 class DuckTableEntry;
 class RowGroupCollection;
 class RowVersionManager;
@@ -101,8 +100,6 @@ public:
 	void PushWrite(UndoFlags type, DuckTableEntry &table_entry, RowVersionManager &info, idx_t vector_idx,
 	               idx_t base_row, const WrittenRows &written);
 	void PushSequenceUsage(SequenceCatalogEntry &entry, const SequenceData &data);
-	//! The tables whose committed rows the transaction deleted
-	vector<shared_ptr<DataTableInfo>> GetDeletedTables();
 	void PushAppend(DuckTableEntry &table_entry, idx_t row_start, idx_t row_count);
 	UndoBufferReference CreateUpdateInfo(DuckTableEntry &table_entry, idx_t type_size, idx_t capacity,
 	                                     idx_t value_capacity, idx_t row_group_start);
@@ -137,10 +134,6 @@ private:
 	unique_ptr<StorageLockKey> checkpoint_lock;
 	//! Lock that prevents vacuums from starting
 	unique_ptr<StorageLockKey> vacuum_lock;
-	//! Guards deleted_tables (statements of the transaction can run concurrently)
-	mutex deleted_tables_lock;
-	//! The tables whose committed rows the transaction deleted
-	reference_map_t<DataTableInfo, shared_ptr<DataTableInfo>> deleted_tables;
 	//! Lock for accessing sequence_usage
 	mutex sequence_lock;
 	//! Map of all sequences that were used during the transaction and the value they had in this transaction

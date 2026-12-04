@@ -6,10 +6,12 @@
 #include "duckdb/catalog/catalog_entry/list.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/pair.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/transaction/cleanup_state.hpp"
 #include "duckdb/transaction/commit_state.hpp"
@@ -121,6 +123,7 @@ UndoBufferProperties UndoBuffer::GetProperties() {
 	}
 
 	// we need to search for any index creation entries
+	reference_set_t<DataTableInfo> deleted_tables;
 	IteratorState iterator_state;
 	IterateEntries(iterator_state, [&](UndoFlags entry_type, data_ptr_t data) {
 		switch (entry_type) {
@@ -133,6 +136,10 @@ UndoBufferProperties UndoBuffer::GetProperties() {
 				properties.estimated_size += sizeof(row_t) * info->count;
 			}
 			properties.has_deletes = true;
+			auto table_info = info->table->GetStorage().GetDataTableInfo();
+			if (deleted_tables.insert(*table_info).second) {
+				properties.deleted_tables.push_back(std::move(table_info));
+			}
 			break;
 		}
 		case UndoFlags::CATALOG_ENTRY: {

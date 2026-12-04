@@ -104,11 +104,6 @@ void DuckTransaction::PushWrite(UndoFlags type, DuckTableEntry &table_entry, Row
                                 idx_t base_row, const WrittenRows &written) {
 	auto alloc_size = DeleteInfo::GetAllocationSize(written.count, written.is_consecutive, written.previous_id_count);
 
-	if (type == UndoFlags::DELETE_TUPLE) {
-		auto &table_info = table_entry.GetStorage().GetDataTableInfo();
-		lock_guard<mutex> guard(deleted_tables_lock);
-		deleted_tables.emplace(*table_info, table_info);
-	}
 	auto undo_entry = undo_buffer.CreateEntry(type, alloc_size);
 	auto delete_info = reinterpret_cast<DeleteInfo *>(undo_entry.GetDataMutable());
 	delete_info->version_info = &info;
@@ -122,15 +117,6 @@ void DuckTransaction::PushWrite(UndoFlags type, DuckTableEntry &table_entry, Row
 		std::copy_n(written.rows, written.count, delete_info->GetRows());
 	}
 	std::copy_n(written.previous_ids, written.previous_id_count, delete_info->GetPreviousIds());
-}
-
-vector<shared_ptr<DataTableInfo>> DuckTransaction::GetDeletedTables() {
-	lock_guard<mutex> guard(deleted_tables_lock);
-	vector<shared_ptr<DataTableInfo>> result;
-	for (auto &entry : deleted_tables) {
-		result.push_back(entry.second);
-	}
-	return result;
 }
 
 void DuckTransaction::PushAppend(DuckTableEntry &table_entry, idx_t start_row, idx_t row_count) {

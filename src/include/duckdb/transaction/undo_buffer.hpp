@@ -21,6 +21,7 @@ class CommitDropState;
 class DuckTransaction;
 class StorageCommitState;
 class WriteAheadLog;
+struct DataTableInfo;
 struct UndoBufferPointer;
 struct CommitInfo;
 
@@ -30,6 +31,8 @@ struct UndoBufferProperties {
 	bool has_deletes = false;
 	bool has_catalog_changes = false;
 	bool has_dropped_entries = false;
+	//! The tables whose committed rows the transaction deleted
+	vector<shared_ptr<DataTableInfo>> deleted_tables;
 };
 
 //! The undo buffer of a transaction is used to hold previous versions of tuples
