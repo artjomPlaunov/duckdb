@@ -1,0 +1,82 @@
+# name: test/sql/constraints/foreignkey/test_fk_checkpoint_delta.test_slow
+# description: A live child row in the index of the checkpoint is found when a deleted one with the key is in its delta
+# group: [foreignkey]
+
+require skip_reload
+
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/fk_checkpoint_delta.db' AS db;
+
+statement ok
+CREATE TABLE db.p (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE db.c (pid INTEGER REFERENCES p (id), tag VARCHAR);
+
+statement ok
+INSERT INTO db.p VALUES (1), (2);
+
+statement ok
+INSERT INTO db.c VALUES (1, 'checkpointed'), (2, 'checkpointed');
+
+statement ok
+CHECKPOINT db;
+
+# an open transaction keeps the checkpoints concurrent with the commits
+statement ok con_old
+BEGIN;
+
+statement ok con_old
+SELECT * FROM db.p;
+
+# a change for the checkpoint to write
+statement ok
+INSERT INTO db.p VALUES (100);
+
+statement ok
+SET GLOBAL debug_checkpoint_sleep_ms = 8000;
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CHECKPOINT db;
+
+# the rows committed while the checkpoint runs are in the delta of the index
+onlyif threadid=1
+sleep 1000 millisecond
+
+onlyif threadid=1
+statement ok
+INSERT INTO db.c VALUES (1, 'delta'), (2, 'delta');
+
+onlyif threadid=1
+statement ok
+BEGIN;
+
+onlyif threadid=1
+statement ok
+DELETE FROM db.c WHERE tag = 'delta';
+
+onlyif threadid=1
+statement error
+DELETE FROM db.p WHERE id = 1;
+----
+<REGEX>:Constraint Error:.*"pid: 1" is still referenced.*
+
+onlyif threadid=1
+statement ok
+ROLLBACK;
+
+endloop
+
+statement ok
+SET GLOBAL debug_checkpoint_sleep_ms = 0;
+
+query I
+SELECT count(*) FROM db.c WHERE pid NOT IN (SELECT id FROM db.p);
+----
+0
