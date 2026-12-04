@@ -1,0 +1,85 @@
+# name: test/sql/constraints/foreignkey/test_fk_concurrent_alter.test
+# description: Foreign key checks see the rows of a partner table that another transaction altered and committed
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INTEGER REFERENCES p(id));
+
+statement ok
+INSERT INTO p VALUES (1), (2), (3);
+
+# the child table is altered and gets a referencing row after the snapshot: deleting the parent fails
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT * FROM c
+
+statement ok con2
+ALTER TABLE c ADD COLUMN x INTEGER
+
+statement ok con2
+INSERT INTO c VALUES (1, 10)
+
+statement error con1
+DELETE FROM p WHERE id = 1
+----
+<REGEX>:Constraint Error:.*"pid: 1" is still referenced.*
+
+statement ok con1
+ROLLBACK
+
+# the same when the child row is committed after the delete: the commit fails
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM p WHERE id = 2
+
+statement ok con2
+ALTER TABLE c ADD COLUMN y INTEGER
+
+statement ok con2
+INSERT INTO c VALUES (2, 20, 200)
+
+statement error con1
+COMMIT
+----
+<REGEX>:Constraint Error:.*"pid: 2" is still referenced.*
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
+----
+0
+
+# the parent table is altered and gets a new key after the snapshot: a child row can reference it
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT * FROM p
+
+statement ok con2
+ALTER TABLE p ADD COLUMN z INTEGER
+
+statement ok con2
+INSERT INTO p VALUES (4, 40)
+
+statement ok con1
+INSERT INTO c VALUES (4, NULL, NULL)
+
+statement ok con1
+COMMIT
+
+query III
+SELECT * FROM c ORDER BY pid
+----
+1	10	NULL
+2	20	200
+4	NULL	NULL

@@ -77,13 +77,13 @@ vector<StorageIndex> GetColumnIds(const vector<PhysicalIndex> &columns) {
 	return result;
 }
 
-//! The other table of the foreign key in the transaction's view (nullptr if it does not exist)
+//! The other table of the foreign key, as the live rows see it: committed or the transaction's own (nullptr if none)
 optional_ptr<DuckTableEntry> GetPartner(DuckTransaction &transaction, DuckTableEntry &entry,
                                         const ForeignKeyInfo &foreign_key) {
-	// a foreign key always references a table in the same schema; the snapshot's view is enough: a concurrent CREATE
-	// of a child alters the parent, and changing a table that another transaction altered is a commit conflict
+	// a foreign key always references a table in the same schema; an ALTER committed after the snapshot moves the
+	// rows of the partner to a new storage
 	CatalogTransaction catalog_transaction(entry.ParentCatalog().GetDatabase(), transaction.GetTransactionId(),
-	                                       transaction.GetSnapshotView().visibility_bound);
+	                                       VisibilityBound::AllCommitted());
 	catalog_transaction.transaction = &transaction;
 	auto partner = entry.ParentSchema().GetEntry(catalog_transaction, CatalogType::TABLE_ENTRY, foreign_key.table);
 	if (!partner || partner->type != CatalogType::TABLE_ENTRY) {
