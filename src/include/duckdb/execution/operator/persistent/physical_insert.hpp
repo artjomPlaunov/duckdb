@@ -37,8 +37,6 @@ public:
 	DuckTableEntry &table;
 	idx_t insert_count;
 	ColumnDataCollection return_collection;
-	//! The first transaction-local row of the table that this statement appends
-	idx_t first_local_row;
 	//! Leftover thread-local collections (smaller than a row group) that are compacted and merged in Finalize.
 	vector<PhysicalIndex> unmerged_collections;
 };

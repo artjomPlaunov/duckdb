@@ -371,8 +371,6 @@ class MergeIntoGlobalState : public GlobalSinkState {
 public:
 	MergeIntoGlobalState(ClientContext &context, const PhysicalMergeInto &op) : op(op) {
 		merged_count = 0;
-		// the actions append only the rows that the merge into pushes to them
-		first_local_row = op.table ? op.table->GetStorage().GetLocalRowCount(context) : 0;
 		for (auto &action : op.actions) {
 			shared_ptr<PipelineBroadcastExchange> exchange;
 			if (action->source) {
@@ -395,8 +393,6 @@ public:
 	}
 
 	const PhysicalMergeInto &op;
-	//! The first transaction-local row of the table that the actions append
-	idx_t first_local_row;
 	//! The result pipelines of the actions can initialize their sources, which verify, concurrently
 	mutex verify_lock;
 	bool verified = false;
@@ -601,7 +597,7 @@ void PhysicalMergeInto::VerifyStatementConstraints(ClientContext &context) const
 	if (g.verified || !table) {
 		return;
 	}
-	table->GetStorage().VerifyStatementConstraints(context, g.first_local_row, g.deleted_rows.get());
+	table->GetStorage().VerifyStatementConstraints(context, g.deleted_rows.get());
 	g.verified = true;
 }
 

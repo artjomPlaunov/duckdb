@@ -11,6 +11,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 
 namespace duckdb {
 
@@ -52,8 +53,8 @@ class StatementForeignKeyCheck {
 public:
 	//! Throws if a live child row references a key of the deleted rows that no live row holds again
 	static void VerifyDeletedRows(ClientContext &context, StatementDeletedRows &deleted_rows);
-	//! Throws if a non-NULL child key of the live local rows from first_local_row on has no live parent
-	static void VerifyNewRows(ClientContext &context, DataTable &table, idx_t first_local_row);
+	//! Throws if a non-NULL child key of the live local rows in the ranges has no live parent
+	static void VerifyNewRows(ClientContext &context, LocalTableStorage &storage, const LocalRowRanges &new_rows);
 };
 
 } // namespace duckdb

@@ -41,6 +41,9 @@ struct ParallelCollectionScanState;
 struct TableAppendState;
 struct TransactionData;
 
+//! Ranges [start, end) of row ids of the transaction-local storage
+using LocalRowRanges = vector<pair<row_t, row_t>>;
+
 //! The transaction-local indexes of a table: shared by the storages of the versions of the table (see ALTER)
 struct LocalStorageIndexes {
 	//! The set of unique append indexes.
@@ -149,11 +152,14 @@ public:
 	TableIndexList &GetDeleteIndexes() const {
 		return indexes->delete_indexes;
 	}
-	//! Records appended rows [start, start + count) that are checked and indexed at the end of the statement.
-	//! Requires the append lock.
-	void AddUnindexedRows(row_t start, idx_t count);
-	//! Takes the recorded rows, in row order. Requires the append lock.
-	vector<pair<row_t, row_t>> TakeUnindexedRows();
+	//! Records appended rows [start, start + count) that are checked and indexed at the end of the statement
+	void AddUnindexedRows(const StorageLockKey &append_key, row_t start, idx_t count);
+	//! Takes the recorded rows, in row order
+	LocalRowRanges TakeUnindexedRows(const StorageLockKey &append_key);
+	//! Scans the columns followed by the row id of the live rows in the ranges, in row order
+	void ScanRows(Context &context, DuckTransaction &transaction, const StorageLockKey &flush_key,
+	              const LocalRowRanges &ranges, const vector<StorageIndex> &columns,
+	              const std::function<void(DataChunk &rows)> &callback);
 
 private:
 	//! The transaction-local indexes, shared with the storage of the next version of the table after an ALTER
@@ -161,7 +167,7 @@ private:
 	mutex collections_lock;
 	//! The ranges [start, end) of appended rows that are not checked and indexed yet. Connections that share the
 	//! transaction append concurrently, so a statement's rows need not be contiguous.
-	vector<pair<row_t, row_t>> unindexed_rows;
+	LocalRowRanges unindexed_rows;
 };
 
 class LocalTableManager {

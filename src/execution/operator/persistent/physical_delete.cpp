@@ -34,8 +34,7 @@ class DeleteGlobalState : public GlobalSinkState {
 public:
 	explicit DeleteGlobalState(ClientContext &context, const vector<LogicalType> &return_types, DuckTableEntry &table,
 	                           const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool return_chunk)
-	    : deleted_count(0), return_collection(context, return_types), has_unique_indexes(false),
-	      first_local_row(table.GetStorage().GetLocalRowCount(context)) {
+	    : deleted_count(0), return_collection(context, return_types), has_unique_indexes(false) {
 		// We need to append deletes to the local delete-ART.
 		auto &storage = table.GetStorage();
 		if (storage.HasUniqueIndexes()) {
@@ -61,8 +60,6 @@ public:
 	unique_ptr<RowIdDeduplicator> deleted_rows DUCKDB_GUARDED_BY(return_lock);
 	LocalAppendState delete_index_append_state;
 	bool has_unique_indexes;
-	//! The first transaction-local row of the table that this statement appends
-	idx_t first_local_row;
 	//! The deleted rows that foreign keys reference, checked at the end of the statement
 	unique_ptr<StatementDeletedRows> referenced_rows;
 };
@@ -310,7 +307,7 @@ unique_ptr<GlobalSourceState> PhysicalDelete::GetGlobalSourceState(ClientContext
 		merge_into->VerifyStatementConstraints(context);
 	} else {
 		auto &g = sink_state->Cast<DeleteGlobalState>();
-		table.VerifyStatementConstraints(context, g.first_local_row, g.referenced_rows.get());
+		table.VerifyStatementConstraints(context, g.referenced_rows.get());
 	}
 	return make_uniq<DeleteSourceState>(*this);
 }

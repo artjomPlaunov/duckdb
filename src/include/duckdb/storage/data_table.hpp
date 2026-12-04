@@ -159,12 +159,8 @@ public:
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints,
 	                 optional_ptr<const vector<LogicalIndex>> column_ids,
 	                 AppendConstraintMode constraint_mode = AppendConstraintMode::PER_CHUNK);
-	//! The number of rows appended to the transaction-local storage of this table so far (deleted ones included)
-	idx_t GetLocalRowCount(ClientContext &context);
-	//! Verifies the constraints that are checked at the end of a statement, for the rows that the statement appended to
-	//! the transaction-local storage from the local row first_local_row on, and the referenced rows it deleted
-	void VerifyStatementConstraints(ClientContext &context, idx_t first_local_row,
-	                                optional_ptr<StatementDeletedRows> deleted_rows = nullptr);
+	//! Verifies the end-of-statement constraints of the rows the statement appended and the referenced rows it deleted
+	void VerifyStatementConstraints(ClientContext &context, optional_ptr<StatementDeletedRows> deleted_rows = nullptr);
 	//! Merge a row group collection into the transaction-local storage
 	void LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection,
 	                AppendConstraintMode constraint_mode);
@@ -347,10 +343,9 @@ private:
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);
 
-	//! Probe the shared unique indexes with the rows appended in the STATEMENT_END mode and append them to the
-	//! transaction-local unique indexes, chunk by chunk in row order. Returns the first conflict; the keys after it
-	//! are appended once.
-	ErrorData VerifyStatementUniqueKeys(ClientContext &context);
+	//! Probes and appends the new rows to the unique indexes in row order; returns the first conflict
+	ErrorData VerifyStatementUniqueKeys(ClientContext &context, LocalTableStorage &storage,
+	                                    const LocalRowRanges &new_rows);
 
 	void InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
 	                              const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row);

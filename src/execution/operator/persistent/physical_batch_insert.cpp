@@ -70,8 +70,7 @@ class BatchInsertGlobalState : public GlobalSinkState {
 public:
 	BatchInsertGlobalState(ClientContext &context, DuckTableEntry &table, const idx_t minimum_memory_per_thread)
 	    : memory_manager(context, minimum_memory_per_thread), table(table), insert_count(0),
-	      optimistically_written(false), minimum_memory_per_thread(minimum_memory_per_thread),
-	      first_local_row(table.GetStorage().GetLocalRowCount(context)) {
+	      optimistically_written(false), minimum_memory_per_thread(minimum_memory_per_thread) {
 		row_group_size = table.GetStorage().GetRowGroupSize();
 		table.GetStorage().BindIndexes(context);
 	}
@@ -86,8 +85,6 @@ public:
 	idx_t next_start = 0;
 	atomic<bool> optimistically_written;
 	idx_t minimum_memory_per_thread;
-	//! The first transaction-local row of the table that this statement appends
-	idx_t first_local_row;
 
 	bool ReadyToMerge(const idx_t count) const;
 	void ScheduleMergeTasks(ClientContext &context, const idx_t min_batch_index);
@@ -634,7 +631,7 @@ SourceResultType PhysicalBatchInsert::GetDataInternal(ExecutionContext &context,
                                                       OperatorSourceInput &input) const {
 	auto &insert_gstate = sink_state->Cast<BatchInsertGlobalState>();
 	// the end of the statement
-	insert_gstate.table.GetStorage().VerifyStatementConstraints(context.client, insert_gstate.first_local_row);
+	insert_gstate.table.GetStorage().VerifyStatementConstraints(context.client);
 
 	chunk.data[0].Append(Value::BIGINT(NumericCast<int64_t>(insert_gstate.insert_count)));
 

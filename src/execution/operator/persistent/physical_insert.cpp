@@ -85,8 +85,7 @@ void PhysicalInsert::GetInsertInfo(const BoundCreateTableInfo &info, vector<Logi
 
 InsertGlobalState::InsertGlobalState(ClientContext &context, const vector<LogicalType> &return_types,
                                      DuckTableEntry &table)
-    : table(table), insert_count(0), return_collection(context, return_types),
-      first_local_row(table.GetStorage().GetLocalRowCount(context)) {
+    : table(table), insert_count(0), return_collection(context, return_types) {
 	table.GetStorage().BindIndexes(context);
 }
 
@@ -859,7 +858,7 @@ unique_ptr<GlobalSourceState> PhysicalInsert::GetGlobalSourceState(ClientContext
 		merge_into->VerifyStatementConstraints(context);
 	} else if (constraint_mode == AppendConstraintMode::STATEMENT_END) {
 		auto &gstate = sink_state->Cast<InsertGlobalState>();
-		gstate.table.GetStorage().VerifyStatementConstraints(context, gstate.first_local_row);
+		gstate.table.GetStorage().VerifyStatementConstraints(context);
 	}
 	return make_uniq<InsertSourceState>(*this);
 }

@@ -1,4 +1,5 @@
 #include "duckdb/transaction/local_storage.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/transaction/commit_state.hpp"
@@ -325,7 +326,8 @@ unique_ptr<StorageLockKey> LocalTableStorage::LockShared() {
 	return key;
 }
 
-void LocalTableStorage::AddUnindexedRows(row_t start, idx_t count) {
+void LocalTableStorage::AddUnindexedRows(const StorageLockKey &append_key, row_t start, idx_t count) {
+	D_ASSERT(append_key.GetType() == StorageLockType::EXCLUSIVE);
 	if (count == 0) {
 		return;
 	}
@@ -337,11 +339,56 @@ void LocalTableStorage::AddUnindexedRows(row_t start, idx_t count) {
 	unindexed_rows.emplace_back(start, end);
 }
 
-vector<pair<row_t, row_t>> LocalTableStorage::TakeUnindexedRows() {
-	vector<pair<row_t, row_t>> result;
+LocalRowRanges LocalTableStorage::TakeUnindexedRows(const StorageLockKey &append_key) {
+	D_ASSERT(append_key.GetType() == StorageLockType::EXCLUSIVE);
+	LocalRowRanges result;
 	std::swap(result, unindexed_rows);
 	D_ASSERT(std::is_sorted(result.begin(), result.end()));
 	return result;
+}
+
+void LocalTableStorage::ScanRows(Context &context, DuckTransaction &transaction, const StorageLockKey &flush_key,
+                                 const LocalRowRanges &ranges, const vector<StorageIndex> &columns,
+                                 const std::function<void(DataChunk &rows)> &callback) {
+	auto &collection = GetCollection();
+	auto &types = collection.GetTypes();
+	auto column_ids = columns;
+	vector<LogicalType> scan_types;
+	for (auto &column : column_ids) {
+		scan_types.push_back(types[column.GetPrimaryIndex()]);
+	}
+	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	scan_types.push_back(LogicalType::ROW_TYPE);
+	DataChunk rows;
+	rows.Initialize(allocator, scan_types);
+	SelectionVector sel(STANDARD_VECTOR_SIZE);
+	for (auto &range : ranges) {
+		TableScanState scan_state;
+		scan_state.Initialize(column_ids);
+		collection.InitializeScanWithOffset(context, scan_state.local_state, column_ids,
+		                                    NumericCast<idx_t>(range.first), NumericCast<idx_t>(range.second));
+		while (true) {
+			rows.Reset();
+			scan_state.local_state.Scan(transaction, rows);
+			if (rows.size() == 0) {
+				break;
+			}
+			// the scan covers whole vectors
+			idx_t count = 0;
+			for (auto entry : rows.data.back().Values<row_t>()) {
+				if (entry.GetValue() >= range.first && entry.GetValue() < range.second) {
+					sel.set_index(count++, entry.GetIndex());
+				}
+			}
+			if (count == 0) {
+				continue;
+			}
+			if (count != rows.size()) {
+				rows.Slice(sel, count);
+			}
+			callback(rows);
+		}
+	}
 }
 
 unique_ptr<StorageLockKey> LocalTableStorage::LockAppend() {
@@ -605,7 +652,7 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 		}
 	} else if (state.constraint_mode == AppendConstraintMode::STATEMENT_END) {
 		// at the end of the statement, DataTable::VerifyStatementConstraints checks and indexes the rows
-		storage->AddUnindexedRows(NumericCast<row_t>(base_id), table_chunk.size());
+		storage->AddUnindexedRows(*state.append_lock, NumericCast<row_t>(base_id), table_chunk.size());
 	}
 
 	// Append the chunk to the local storage.
@@ -638,7 +685,7 @@ void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry
 		}
 	} else if (constraint_mode == AppendConstraintMode::STATEMENT_END) {
 		// at the end of the statement, DataTable::VerifyStatementConstraints checks and indexes the rows
-		storage.AddUnindexedRows(MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId()),
+		storage.AddUnindexedRows(*append_lock, MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId()),
 		                         collection.collection->GetTotalRows());
 	}
 	auto &target = storage.GetPrimaryCollection();

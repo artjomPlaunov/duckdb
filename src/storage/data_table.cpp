@@ -1186,19 +1186,17 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, Colum
 	storage.FinalizeLocalAppend(append_state);
 }
 
-idx_t DataTable::GetLocalRowCount(ClientContext &context) {
-	auto storage = LocalStorage::Get(context, db).GetStorage(*this);
-	if (!storage) {
-		return 0;
+void DataTable::VerifyStatementConstraints(ClientContext &context, optional_ptr<StatementDeletedRows> deleted_rows) {
+	auto &transaction = DuckTransaction::Get(context, db);
+	auto storage = transaction.GetLocalStorage().GetStorage(*this);
+	LocalRowRanges new_rows;
+	ErrorData unique_error;
+	if (storage) {
+		auto append_key = storage->LockAppend();
+		new_rows = storage->TakeUnindexedRows(*append_key);
+		// the unique check fills the local unique indexes first: both foreign key sides read the own rows there
+		unique_error = VerifyStatementUniqueKeys(context, *storage, new_rows);
 	}
-	auto flush_key = storage->LockShared();
-	return storage->GetCollection().GetNextRowId();
-}
-
-void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_local_row,
-                                           optional_ptr<StatementDeletedRows> deleted_rows) {
-	// the unique check fills the local unique indexes first: both foreign key sides read the own rows there
-	auto unique_error = VerifyStatementUniqueKeys(context);
 	// main's precedence: the referenced keys the statement removed, its unique keys, then the keys it references
 	if (deleted_rows) {
 		StatementForeignKeyCheck::VerifyDeletedRows(context, *deleted_rows);
@@ -1206,26 +1204,23 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_l
 	if (unique_error.HasError()) {
 		unique_error.Throw();
 	}
-	StatementForeignKeyCheck::VerifyNewRows(context, *this, first_local_row);
+	if (storage && !new_rows.empty()) {
+		StatementForeignKeyCheck::VerifyNewRows(context, *storage, new_rows);
+	}
 }
 
-ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context) {
-	auto &transaction = DuckTransaction::Get(context, db);
-	auto storage = transaction.GetLocalStorage().GetStorage(*this);
-	if (!storage) {
-		return ErrorData();
-	}
-	auto append_key = storage->LockAppend();
-	auto flush_key = storage->LockShared();
-	auto row_ranges = storage->TakeUnindexedRows();
-	auto &local_indexes = storage->GetAppendIndexes();
+ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTableStorage &storage,
+                                               const LocalRowRanges &new_rows) {
+	auto &local_indexes = storage.GetAppendIndexes();
 	const bool probe_shared = HasUniqueIndexes();
 	const bool append_local = !local_indexes.Empty();
-	if (row_ranges.empty() || (!probe_shared && !append_local)) {
+	if (new_rows.empty() || (!probe_shared && !append_local)) {
 		return ErrorData();
 	}
+	auto &transaction = DuckTransaction::Get(context, db);
+	auto flush_key = storage.LockShared();
 
-	// scan the key columns of the shared and the local unique indexes and the row ids of the live rows, in row order
+	// the key columns of the shared and the local unique indexes
 	auto key_columns = info->indexes.GetUniqueIndexColumns();
 	if (append_local) {
 		auto local_columns = local_indexes.GetIndexedColumns();
@@ -1233,95 +1228,56 @@ ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context) {
 	}
 	vector<StorageIndex> column_ids(key_columns.begin(), key_columns.end());
 	std::sort(column_ids.begin(), column_ids.end());
-	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
-	auto &collection = storage->GetCollection();
-	auto &types = collection.GetTypes();
-	vector<LogicalType> scan_types;
-	for (idx_t i = 0; i + 1 < column_ids.size(); i++) {
-		scan_types.push_back(types[column_ids[i].GetPrimaryIndex()]);
-	}
-	scan_types.push_back(LogicalType::ROW_TYPE);
-
-	DataChunk scan_chunk;
-	scan_chunk.Initialize(context, scan_types);
+	auto &types = storage.GetCollection().GetTypes();
 	// the index expressions refer to all table columns: the columns that are not scanned stay empty
 	DataChunk rows;
 	rows.InitializeEmpty(types);
-	SelectionVector sel(STANDARD_VECTOR_SIZE);
 	ErrorData first_error;
-	for (auto &row_range : row_ranges) {
-		TableScanState scan_state;
-		scan_state.Initialize(column_ids);
-		collection.InitializeScanWithOffset(context.GetContext(), scan_state.local_state, column_ids,
-		                                    NumericCast<idx_t>(row_range.first), NumericCast<idx_t>(row_range.second));
-		while (true) {
-			scan_chunk.Reset();
-			scan_state.local_state.Scan(transaction, scan_chunk);
-			if (scan_chunk.size() == 0) {
-				break;
-			}
-			// the scan covers whole vectors
-			idx_t count = 0;
-			for (auto entry : scan_chunk.data.back().Values<row_t>()) {
-				if (entry.GetValue() >= row_range.first && entry.GetValue() < row_range.second) {
-					sel.set_index(count++, entry.GetIndex());
-				}
-			}
-			if (count == 0) {
-				continue;
-			}
-			if (count != scan_chunk.size()) {
-				scan_chunk.Slice(sel, count);
-			}
-			for (idx_t c = 0; c < types.size(); c++) {
-				rows.data[c].Reference(Value(types[c]), count_t(count));
-			}
-			for (idx_t i = 0; i + 1 < column_ids.size(); i++) {
-				rows.data[column_ids[i].GetPrimaryIndex()].Reference(scan_chunk.data[i]);
-			}
-			rows.CheckCardinality(count);
-			auto &row_ids = scan_chunk.data.back();
+	storage.ScanRows(context, transaction, *flush_key, new_rows, column_ids, [&](DataChunk &scanned) {
+		auto count = scanned.size();
+		for (idx_t c = 0; c < types.size(); c++) {
+			rows.data[c].Reference(Value(types[c]), count_t(count));
+		}
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			rows.data[column_ids[i].GetPrimaryIndex()].Reference(scanned.data[i]);
+		}
+		rows.CheckCardinality(count);
+		auto &row_ids = scanned.data.back();
 
-			// as per chunk on main: the conflicts with committed rows first, then the ones with the own rows
-			if (probe_shared && !first_error.HasError()) {
-				try {
-					// the index list is locked per chunk only: a concurrent DROP INDEX retires its entry under that
-					// lock; an index created during the scan is checked by the commit's insert, not on unscanned
-					// columns
-					info->indexes.VerifyUniqueIndexes(&storage->GetDeleteIndexes(), rows, nullptr, key_columns);
-				} catch (std::exception &ex) {
-					ErrorData error(ex);
-					if (Exception::InvalidatesDatabase(error.Type())) {
-						throw;
-					}
-					first_error = std::move(error);
-				}
-			}
-			if (!append_local) {
-				if (first_error.HasError()) {
-					return first_error;
-				}
-				continue;
-			}
-			if (!first_error.HasError()) {
-				auto error = local_indexes.Append(storage->GetDeleteIndexes(), rows, row_ids,
-				                                  storage->index_append_mode, optional_idx());
-				if (!error.HasError()) {
-					continue;
-				}
+		// as per chunk on main: the conflicts with committed rows first, then the ones with the own rows
+		if (probe_shared && !first_error.HasError()) {
+			// the index list is locked per chunk only: a concurrent DROP INDEX retires its entry under that lock; an
+			// index created during the scan is checked by the commit's insert, not on unscanned columns
+			try {
+				info->indexes.VerifyUniqueIndexes(&storage.GetDeleteIndexes(), rows, nullptr, key_columns);
+			} catch (std::exception &ex) {
+				ErrorData error(ex);
 				if (Exception::InvalidatesDatabase(error.Type())) {
-					error.Throw();
+					throw;
 				}
 				first_error = std::move(error);
 			}
-			// after the first conflict: the foreign key checks still need every key of the statement
-			auto error = local_indexes.Append(storage->GetDeleteIndexes(), rows, row_ids,
-			                                  IndexAppendMode::IGNORE_DUPLICATES, optional_idx());
-			if (error.HasError()) {
-				error.Throw();
+		}
+		if (!append_local) {
+			return;
+		}
+		if (!first_error.HasError()) {
+			first_error = local_indexes.Append(storage.GetDeleteIndexes(), rows, row_ids, storage.index_append_mode,
+			                                   optional_idx());
+			if (!first_error.HasError()) {
+				return;
+			}
+			if (Exception::InvalidatesDatabase(first_error.Type())) {
+				first_error.Throw();
 			}
 		}
-	}
+		// after the first conflict: the foreign key checks still need every key of the statement
+		auto error = local_indexes.Append(storage.GetDeleteIndexes(), rows, row_ids, IndexAppendMode::IGNORE_DUPLICATES,
+		                                  optional_idx());
+		if (error.HasError()) {
+			error.Throw();
+		}
+	});
 	return first_error;
 }
 

@@ -61,10 +61,10 @@ PhysicalUpdate::PhysicalUpdate(PhysicalPlan &physical_plan, vector<LogicalType> 
 //===--------------------------------------------------------------------===//
 class UpdateGlobalState : public GlobalSinkState {
 public:
-	explicit UpdateGlobalState(ClientContext &context, DuckTableEntry &tableref, DataTable &table,
+	explicit UpdateGlobalState(ClientContext &context, DuckTableEntry &tableref,
 	                           const vector<LogicalType> &return_types, bool update_is_del_and_insert,
 	                           const vector<unique_ptr<Expression>> &expressions)
-	    : updated_count(0), return_collection(context, return_types), first_local_row(table.GetLocalRowCount(context)) {
+	    : updated_count(0), return_collection(context, return_types) {
 		if (update_is_del_and_insert) {
 			updated_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 			if (StatementDeletedRows::IsReferenced(tableref)) {
@@ -97,8 +97,6 @@ public:
 	atomic<idx_t> updated_count;
 	unique_ptr<RowIdDeduplicator> updated_rows;
 	ColumnDataCollection return_collection;
-	//! The first transaction-local row of the table that this statement appends
-	idx_t first_local_row;
 	//! The deleted rows that foreign keys reference, checked at the end of the statement
 	unique_ptr<StatementDeletedRows> referenced_rows;
 	//! The types of the staged in-place updates: the updated columns followed by the row ids
@@ -347,7 +345,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 }
 
 unique_ptr<GlobalSinkState> PhysicalUpdate::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<UpdateGlobalState>(context, tableref, table, GetTypes(), update_is_del_and_insert, expressions);
+	return make_uniq<UpdateGlobalState>(context, tableref, GetTypes(), update_is_del_and_insert, expressions);
 }
 
 unique_ptr<LocalSinkState> PhysicalUpdate::GetLocalSinkState(ExecutionContext &context) const {
@@ -481,7 +479,7 @@ unique_ptr<GlobalSourceState> PhysicalUpdate::GetGlobalSourceState(ClientContext
 		merge_into->VerifyStatementConstraints(context);
 	} else {
 		auto &g = sink_state->Cast<UpdateGlobalState>();
-		table.VerifyStatementConstraints(context, g.first_local_row, g.referenced_rows.get());
+		table.VerifyStatementConstraints(context, g.referenced_rows.get());
 	}
 	return make_uniq<UpdateSourceState>(*this);
 }

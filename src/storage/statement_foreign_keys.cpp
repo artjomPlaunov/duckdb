@@ -291,13 +291,12 @@ void StatementForeignKeyCheck::VerifyDeletedRows(ClientContext &context, Stateme
 	}
 }
 
-void StatementForeignKeyCheck::VerifyNewRows(ClientContext &context, DataTable &table, idx_t first_local_row) {
-	auto &transaction = DuckTransaction::Get(context, table.db);
-	auto storage = transaction.GetLocalStorage().GetStorage(table);
-	if (!storage || storage->is_dropped) {
+void StatementForeignKeyCheck::VerifyNewRows(ClientContext &context, LocalTableStorage &storage,
+                                             const LocalRowRanges &new_rows) {
+	if (storage.is_dropped) {
 		return;
 	}
-	auto entry = storage->table_entry.load();
+	auto entry = storage.table_entry.load();
 	if (!entry) {
 		return;
 	}
@@ -305,6 +304,7 @@ void StatementForeignKeyCheck::VerifyNewRows(ClientContext &context, DataTable &
 	if (foreign_keys.empty()) {
 		return;
 	}
+	auto &transaction = DuckTransaction::Get(context, entry->ParentCatalog());
 	struct Partner {
 		reference<const ForeignKeyInfo> foreign_key;
 		reference<DuckTableEntry> parent;
@@ -323,59 +323,19 @@ void StatementForeignKeyCheck::VerifyNewRows(ClientContext &context, DataTable &
 	if (partners.empty()) {
 		return;
 	}
-
-	auto flush_key = storage->LockShared();
-	auto &collection = storage->GetCollection();
-	auto end_row = collection.GetNextRowId();
-	if (first_local_row >= end_row) {
-		return;
-	}
 	vector<StorageIndex> column_ids;
-	vector<LogicalType> scan_types;
-	auto types = table.GetTypes();
 	for (auto &column : key_columns) {
 		column_ids.emplace_back(column.index);
-		scan_types.push_back(types[column.index]);
 	}
-	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
-	scan_types.push_back(LogicalType::ROW_TYPE);
-
-	// the live rows of the statement, in row order
-	auto first_row_id = NumericCast<row_t>(MAX_ROW_ID) + NumericCast<row_t>(first_local_row);
-	TableScanState scan_state;
-	scan_state.Initialize(column_ids);
-	collection.InitializeScanWithOffset(context.GetContext(), scan_state.local_state, column_ids,
-	                                    NumericCast<idx_t>(first_row_id), NumericCast<idx_t>(MAX_ROW_ID) + end_row);
-	DataChunk rows;
-	rows.Initialize(Allocator::Get(context), scan_types);
-	SelectionVector sel(STANDARD_VECTOR_SIZE);
-	while (true) {
-		rows.Reset();
-		scan_state.local_state.Scan(transaction, rows);
-		if (rows.size() == 0) {
-			break;
-		}
-		// the scan starts at the vector of the first row
-		idx_t count = 0;
-		auto row_ids = rows.data.back().Values<row_t>();
-		for (idx_t i = 0; i < rows.size(); i++) {
-			if (row_ids[i].GetValue() >= first_row_id) {
-				sel.set_index(count++, i);
-			}
-		}
-		if (count == 0) {
-			continue;
-		}
-		if (count != rows.size()) {
-			rows.Slice(sel, count);
-		}
+	auto flush_key = storage.LockShared();
+	storage.ScanRows(context, transaction, *flush_key, new_rows, column_ids, [&](DataChunk &rows) {
 		for (auto &partner : partners) {
 			DataChunk keys;
 			ForeignKeyCheck::MapKeyColumns(rows, partner.key_positions, partner.foreign_key.get().pk_keys,
 			                               partner.parent_types, keys);
 			ForeignKeyCheck::VerifyChildKeys(transaction, partner.parent, partner.foreign_key, keys);
 		}
-	}
+	});
 }
 
 } // namespace duckdb
