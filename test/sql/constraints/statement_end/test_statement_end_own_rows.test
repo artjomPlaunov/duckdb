@@ -135,8 +135,8 @@ SELECT count(*) FROM t WHERE id >= 20000;
 ----
 0
 
-# the first conflict in row order is reported: an own duplicate in an early chunk before a committed one in a later
-# chunk, and the other way around
+# the first conflict in row order is reported, per storage vector of 2048 rows: an own duplicate in the first vector
+# before a committed one in the second, and the other way around
 statement error
 INSERT INTO t SELECT CASE WHEN i < 2 THEN 40000 WHEN i = 2999 THEN 5 ELSE 50000 + i END, i FROM range(3000) t(i);
 ----
@@ -147,7 +147,7 @@ INSERT INTO t SELECT CASE WHEN i = 0 THEN 5 WHEN i >= 2998 THEN 40000 ELSE 50000
 ----
 <REGEX>:Constraint Error: Duplicate key "id: 5" violates primary key constraint.*
 
-# within one chunk, the committed rows are checked first
+# within one storage vector, the conflicts with committed rows come first
 statement error
 INSERT INTO t VALUES (40000, 0), (40000, 1), (5, 2);
 ----

@@ -603,8 +603,8 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 		if (error.HasError()) {
 			error.Throw();
 		}
-	} else if (!storage->GetAppendIndexes().Empty()) {
-		// at the end of the statement, DataTable::VerifyStatementConstraints appends the rows
+	} else if (state.constraint_mode == AppendConstraintMode::STATEMENT_END) {
+		// at the end of the statement, DataTable::VerifyStatementConstraints checks and indexes the rows
 		storage->AddUnindexedRows(NumericCast<row_t>(base_id), table_chunk.size());
 	}
 
@@ -636,8 +636,8 @@ void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry
 		if (error.HasError()) {
 			error.Throw();
 		}
-	} else if (!storage.GetAppendIndexes().Empty()) {
-		// at the end of the statement, DataTable::VerifyStatementConstraints appends the rows
+	} else if (constraint_mode == AppendConstraintMode::STATEMENT_END) {
+		// at the end of the statement, DataTable::VerifyStatementConstraints checks and indexes the rows
 		storage.AddUnindexedRows(MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId()),
 		                         collection.collection->GetTotalRows());
 	}
