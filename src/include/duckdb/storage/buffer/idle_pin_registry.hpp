@@ -74,12 +74,20 @@ public:
 		release = release_p;
 	}
 
+	//! Makes the n-th call of ShouldFailPin return true, once (debug). 0 disables it.
+	void SetFailPinCountdown(idx_t n) {
+		fail_pin_countdown = n;
+	}
+	//! Returns true, if a holder that is about to take its pin must fail instead.
+	bool ShouldFailPin();
+
 private:
 	mutex lock;
 	//! The holders that hold their pin, in the order in which they took it.
 	list<reference<IdlePinHolder>> holders;
 	atomic<IdlePinRelease> release {IdlePinRelease::ON_MEMORY_PRESSURE};
 	atomic<idx_t> released_pin_count {0};
+	atomic<idx_t> fail_pin_countdown {0};
 };
 
 } // namespace duckdb

@@ -1,0 +1,174 @@
+# name: test/sql/index/art/eviction/test_art_evict_failed_pin.test
+# description: A failed pin of a released index buffer fails a statement, or invalidates the database inside a commit
+# group: [eviction]
+
+require skip_reload
+
+statement ok
+SET debug_index_buffer_release = 'WHEN_IDLE';
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 1000000;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+statement ok
+CREATE TABLE db.t (k BIGINT PRIMARY KEY, i BIGINT);
+
+statement ok
+INSERT INTO db.t SELECT range, range FROM range(5000);
+
+# At statement time only the statement fails, and only once.
+
+statement ok
+SET debug_fail_index_buffer_pin = 1;
+
+statement error
+SELECT i FROM db.t WHERE k = 4242;
+----
+Failed to pin an index buffer
+
+query I
+SELECT i FROM db.t WHERE k = 4242;
+----
+4242
+
+statement ok
+SET debug_fail_index_buffer_pin = 1;
+
+statement error
+INSERT INTO db.t VALUES (4242, 0);
+----
+Failed to pin an index buffer
+
+statement error
+INSERT INTO db.t VALUES (4242, 0);
+----
+violates primary key constraint
+
+statement ok
+INSERT INTO db.t VALUES (5000, 5000);
+
+# RESET disarms it.
+
+statement ok
+SET debug_fail_index_buffer_pin = 1;
+
+statement ok
+RESET debug_fail_index_buffer_pin;
+
+query I
+SELECT i FROM db.t WHERE k = 5000;
+----
+5000
+
+statement ok
+DETACH db;
+
+# Inside a commit that appends to the index, the commit succeeds or invalidates the database.
+# After a reattach, the table and its index agree.
+
+loop n 1 40
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO db.t SELECT range, range FROM range(10000 + {n} * 10, 10000 + {n} * 10 + 10);
+
+statement ok
+SET debug_fail_index_buffer_pin = {n};
+
+statement maybe
+COMMIT;
+----
+<REGEX>:.*(Failed to pin an index buffer|has been invalidated).*
+
+statement maybe
+ROLLBACK;
+----
+<REGEX>:.*(no transaction is active|has been invalidated).*
+
+statement ok
+SET debug_fail_index_buffer_pin = 0;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+query I
+SELECT (SELECT count(*) FROM db.t) = (SELECT count(*) FROM db.t WHERE k >= 0);
+----
+true
+
+query I
+SELECT count(*) IN (0, 10) FROM db.t WHERE k >= 10000 + {n} * 10;
+----
+true
+
+statement ok
+DETACH db;
+
+endloop
+
+# The same for a commit that removes keys from the index.
+
+loop n 1 40
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM db.t WHERE k >= {n} * 10 AND k < {n} * 10 + 10;
+
+statement ok
+SET debug_fail_index_buffer_pin = {n};
+
+statement maybe
+COMMIT;
+----
+<REGEX>:.*(Failed to pin an index buffer|has been invalidated).*
+
+statement maybe
+ROLLBACK;
+----
+<REGEX>:.*(no transaction is active|has been invalidated).*
+
+statement ok
+SET debug_fail_index_buffer_pin = 0;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+query I
+SELECT (SELECT count(*) FROM db.t) = (SELECT count(*) FROM db.t WHERE k >= 0);
+----
+true
+
+query I
+SELECT count(*) IN (0, 10) FROM db.t WHERE k >= {n} * 10 AND k < {n} * 10 + 10;
+----
+true
+
+statement ok
+INSERT INTO db.t SELECT range, range FROM range({n} * 10, {n} * 10 + 10) ON CONFLICT DO NOTHING;
+
+statement ok
+DETACH db;
+
+endloop

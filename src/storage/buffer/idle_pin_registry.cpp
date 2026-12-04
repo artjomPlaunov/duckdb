@@ -47,4 +47,14 @@ idx_t IdlePinRegistry::ReleaseIdlePins() {
 	return released;
 }
 
+bool IdlePinRegistry::ShouldFailPin() {
+	auto remaining = fail_pin_countdown.load(std::memory_order_relaxed);
+	while (remaining != 0) {
+		if (fail_pin_countdown.compare_exchange_weak(remaining, remaining - 1)) {
+			return remaining == 1;
+		}
+	}
+	return false;
+}
+
 } // namespace duckdb

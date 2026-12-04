@@ -848,6 +848,20 @@ struct DebugEvictionQueueSleepMicroSecondsSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct DebugFailIndexBufferPinSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "debug_fail_index_buffer_pin";
+	static constexpr const char *Description =
+	    "Makes the n-th pin that an ART index buffer takes on its memory fail, once (0 = never).";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = true;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "0";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+	static void OnSet(SettingCallbackInfo &info, Value &input);
+};
+
 struct DebugFileDescriptorLimitSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "debug_file_descriptor_limit";

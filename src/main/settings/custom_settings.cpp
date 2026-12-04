@@ -402,6 +402,22 @@ void CustomUserAgentSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 }
 
 //===----------------------------------------------------------------------===//
+// Debug Fail Index Buffer Pin
+//===----------------------------------------------------------------------===//
+void DebugFailIndexBufferPinSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", DebugFailIndexBufferPinSetting::Name);
+	}
+	if (!info.db) {
+		return;
+	}
+	auto registry = BufferManager::GetBufferManager(*info.db).GetIdlePinRegistry();
+	if (registry) {
+		registry->SetFailPinCountdown(input.GetValue<uint64_t>());
+	}
+}
+
+//===----------------------------------------------------------------------===//
 // Debug Index Buffer Release
 //===----------------------------------------------------------------------===//
 void DebugIndexBufferReleaseSetting::OnSet(SettingCallbackInfo &info, Value &input) {
