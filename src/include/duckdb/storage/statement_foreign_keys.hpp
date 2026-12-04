@@ -27,7 +27,8 @@ public:
 	//! Whether a foreign key references the table (else no deleted row is kept)
 	static bool IsReferenced(DuckTableEntry &table);
 
-	void AddCommittedRows(const row_t *row_ids, idx_t count);
+	//! Adds the row ids of committed rows
+	void AddCommittedRows(Vector &row_ids, idx_t count);
 	//! Adds the keys of local rows: the key columns followed by the row ids
 	void AddLocalRows(DataChunk &keys);
 	//! Moves the rows of another statement part (a MERGE INTO action) into this one
@@ -40,7 +41,9 @@ public:
 	vector<LogicalType> local_types;
 
 	mutex lock;
-	unsafe_vector<row_t> committed_row_ids;
+	//! The row ids of the committed rows, in the order they were deleted
+	ColumnDataCollection committed_rows;
+	//! The keys and row ids of the local rows, in the order they were deleted
 	ColumnDataCollection local_rows;
 };
 
