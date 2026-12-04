@@ -470,13 +470,15 @@ void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &tra
 		all_rows.emplace_back(MAX_ROW_ID, end);
 		ranges = &all_rows;
 	}
-	storage.ScanRows(context, transaction, *flush_key, *ranges, GetColumnIds(key_columns), [&](DataChunk &rows) {
-		for (auto &partner : partners) {
-			DataChunk keys;
-			MapKeyColumns(rows, partner.key_positions, partner.foreign_key.get().pk_keys, partner.parent_types, keys);
-			VerifyChildKeys(transaction, partner.parent, partner.foreign_key, keys);
-		}
-	});
+	storage.ScanRows(context.GetContext(), transaction, *flush_key, *ranges, GetColumnIds(key_columns),
+	                 [&](DataChunk &rows) {
+		                 for (auto &partner : partners) {
+			                 DataChunk keys;
+			                 MapKeyColumns(rows, partner.key_positions, partner.foreign_key.get().pk_keys,
+			                               partner.parent_types, keys);
+			                 VerifyChildKeys(transaction, partner.parent, partner.foreign_key, keys);
+		                 }
+	                 });
 }
 
 } // namespace duckdb

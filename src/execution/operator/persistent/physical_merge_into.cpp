@@ -369,7 +369,7 @@ public:
 
 class MergeIntoGlobalState : public GlobalSinkState {
 public:
-	MergeIntoGlobalState(ClientContext &context, const PhysicalMergeInto &op) : op(op) {
+	MergeIntoGlobalState(ClientContext &context, const PhysicalMergeInto &op) : op(op), table(op.table) {
 		merged_count = 0;
 		for (auto &action : op.actions) {
 			shared_ptr<PipelineBroadcastExchange> exchange;
@@ -393,6 +393,8 @@ public:
 	}
 
 	const PhysicalMergeInto &op;
+	//! The target table, if it is a DuckDB table
+	optional_ptr<DuckTableEntry> table;
 	//! The result pipelines of the actions can initialize their sources, which verify, concurrently
 	mutex verify_lock;
 	bool verified = false;
@@ -594,10 +596,10 @@ SinkFinalizeType PhysicalMergeInto::Finalize(Pipeline &pipeline, Event &event, C
 void PhysicalMergeInto::VerifyStatementConstraints(ClientContext &context) const {
 	auto &g = sink_state->Cast<MergeIntoGlobalState>();
 	lock_guard<mutex> guard(g.verify_lock);
-	if (g.verified || !table) {
+	if (g.verified || !g.table) {
 		return;
 	}
-	table->GetStorage().VerifyStatementConstraints(context, g.deleted_rows.get());
+	g.table->GetStorage().VerifyStatementConstraints(context, g.deleted_rows.get());
 	g.verified = true;
 }
 

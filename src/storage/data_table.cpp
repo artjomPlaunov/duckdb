@@ -1233,7 +1233,7 @@ ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTabl
 	DataChunk rows;
 	rows.InitializeEmpty(types);
 	ErrorData first_error;
-	storage.ScanRows(context, transaction, *flush_key, new_rows, column_ids, [&](DataChunk &scanned) {
+	storage.ScanRows(context.GetContext(), transaction, *flush_key, new_rows, column_ids, [&](DataChunk &scanned) {
 		auto count = scanned.size();
 		for (idx_t c = 0; c < types.size(); c++) {
 			rows.data[c].Reference(Value(types[c]), count_t(count));
