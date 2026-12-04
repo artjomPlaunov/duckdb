@@ -214,12 +214,12 @@ statement ok
 BEGIN;
 
 statement ok
-INSERT INTO t SELECT i, 0 FROM range(20000, 20003) t(i);
+INSERT INTO t SELECT i, 0 FROM range(70000, 70003) t(i);
 
 statement error
-UPDATE t SET id = 30000 WHERE id >= 20000;
+UPDATE t SET id = 80000 WHERE id >= 70000;
 ----
-<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "30000".*
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "80000".*
 
 statement ok
 ROLLBACK;
@@ -228,12 +228,12 @@ statement ok
 BEGIN;
 
 statement ok
-INSERT INTO t SELECT i, 0 FROM range(20000, 25000) t(i);
+INSERT INTO t SELECT i, 0 FROM range(70000, 75000) t(i);
 
 statement error
-UPDATE t SET id = 30000 + id % 3 WHERE id >= 20000;
+UPDATE t SET id = 80000 + id % 3 WHERE id >= 70000;
 ----
-<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "3000[0-2]".*
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "8000[0-2]".*
 
 statement ok
 ROLLBACK;
