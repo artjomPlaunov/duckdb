@@ -9,11 +9,10 @@
 
 #include "duckdb/common/stack.hpp"
 #include "duckdb/execution/index/art/art_key.hpp"
+#include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/execution/index/art/leaf.hpp"
 #include "duckdb/execution/index/art/node.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
-
-#include <functional>
 
 namespace duckdb {
 
@@ -148,8 +147,7 @@ struct KeyRowIdOutput {
 
 //! Output policy that hands each row ID of the key of a row to a callback, which returns false to stop the scan.
 struct RowIdCallbackOutput {
-	RowIdCallbackOutput(const std::function<bool(idx_t row, row_t row_id)> &callback, idx_t row)
-	    : callback(callback), row(row) {
+	RowIdCallbackOutput(const IndexRowIdCallback &callback, idx_t row) : callback(callback), row(row) {
 	}
 
 	bool TryAdd(const row_t row_id) {
@@ -158,7 +156,7 @@ struct RowIdCallbackOutput {
 	void SetKey(const IteratorKey &, const idx_t) {
 	}
 
-	const std::function<bool(idx_t row, row_t row_id)> &callback;
+	const IndexRowIdCallback &callback;
 	idx_t row;
 };
 

@@ -1117,6 +1117,8 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 }
 
 void ART::LookupRowIds(DataChunk &chunk, const IndexRowIdCallback &callback) const {
+	// the expression executor of the index is shared: it runs under the index lock
+	IndexLock l(*this);
 	DataChunk expr_chunk;
 	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
 	ExecuteExpressions(chunk, expr_chunk);
@@ -1125,7 +1127,6 @@ void ART::LookupRowIds(DataChunk &chunk, const IndexRowIdCallback &callback) con
 	unsafe_vector<ARTKey> keys(expr_chunk.size());
 	GenerateKeys<>(arena_allocator, expr_chunk, keys);
 
-	IndexLock l(*this);
 	const auto empty_key = ARTKey();
 	for (idx_t row = 0; row < chunk.size(); row++) {
 		if (keys[row].Empty()) {
