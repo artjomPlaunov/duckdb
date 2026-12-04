@@ -183,9 +183,10 @@ public:
 	DataChunk sorted_chunk;
 	DataChunk sorted_updates;
 
-	TableDeleteState &GetDeleteState(DataTable &table, TableCatalogEntry &tableref, ClientContext &context) {
+	TableDeleteState &GetDeleteState(DataTable &table, TableCatalogEntry &tableref, ClientContext &context,
+	                                 optional_ptr<StatementDeletedRows> referenced_rows) {
 		if (!delete_state) {
-			delete_state = table.InitializeDelete(tableref, context, bound_constraints);
+			delete_state = table.InitializeDelete(tableref, context, bound_constraints, referenced_rows);
 		}
 		return *delete_state;
 	}
@@ -317,8 +318,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 		delete_chunk.CheckCardinality(update_count);
 	}
 
-	auto &delete_state = l_state.GetDeleteState(table, tableref, context.client);
-	delete_state.deleted_rows = g_state.referenced_rows.get();
+	auto &delete_state = l_state.GetDeleteState(table, tableref, context.client, g_state.referenced_rows.get());
 	table.Delete(delete_state, context.client, tableref, del_row_ids, update_count);
 
 	// Arrange the columns in the standard table order, then validate + set the cardinality from the referenced

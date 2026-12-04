@@ -80,8 +80,7 @@ vector<StorageIndex> GetColumnIds(const vector<PhysicalIndex> &columns) {
 //! The other table of the foreign key, as the live rows see it: committed or the transaction's own (nullptr if none)
 optional_ptr<DuckTableEntry> GetPartner(DuckTransaction &transaction, DuckTableEntry &entry,
                                         const ForeignKeyInfo &foreign_key) {
-	// a foreign key always references a table in the same schema; an ALTER committed after the snapshot moves the
-	// rows of the partner to a new storage
+	// in the same schema; the newest version, as an ALTER committed after the snapshot moves the rows
 	CatalogTransaction catalog_transaction(entry.ParentCatalog().GetDatabase(), transaction.GetTransactionId(),
 	                                       VisibilityBound::AllCommitted());
 	catalog_transaction.transaction = &transaction;
@@ -265,8 +264,7 @@ private:
 		vector<LogicalType> child_types;
 	};
 
-	//! The keys (in the layout of the parent table) that a live child row references while no live parent row holds
-	//! them again. The children are probed first: most removed keys have none.
+	//! Records the removed keys (parent layout) a live child references and no live parent holds; children first
 	void VerifyKeys(Partner &partner, DataChunk &keys, Vector &row_ids) {
 		auto &foreign_key = partner.foreign_key.get();
 		auto count = keys.size();

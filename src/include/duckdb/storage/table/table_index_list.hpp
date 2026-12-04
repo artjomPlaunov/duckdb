@@ -101,8 +101,7 @@ public:
 	bool HasBufferedReplays() const;
 	//! Returns true, if there are unique indexes.
 	bool HasUniqueIndexes() const;
-	//! Verifies all unique ART indexes that are not deferred, optionally recording conflicts. Without a conflict
-	//! manager, skips the indexes on columns outside of available_columns, if given.
+	//! Verifies the non-deferred unique ART indexes; without a manager, only those within available_columns, if given
 	void VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
 	                         optional_ptr<ConflictManager> manager,
 	                         optional_ptr<const unordered_set<column_t>> available_columns = nullptr) const;

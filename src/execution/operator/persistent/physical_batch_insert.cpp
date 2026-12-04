@@ -627,12 +627,16 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 // Source
 //===--------------------------------------------------------------------===//
 
+unique_ptr<GlobalSourceState> PhysicalBatchInsert::GetGlobalSourceState(ClientContext &context) const {
+	// the end of the statement: before the count is returned
+	auto &insert_gstate = sink_state->Cast<BatchInsertGlobalState>();
+	insert_gstate.table.GetStorage().VerifyStatementConstraints(context);
+	return make_uniq<GlobalSourceState>();
+}
+
 SourceResultType PhysicalBatchInsert::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                       OperatorSourceInput &input) const {
 	auto &insert_gstate = sink_state->Cast<BatchInsertGlobalState>();
-	// the end of the statement
-	insert_gstate.table.GetStorage().VerifyStatementConstraints(context.client);
-
 	chunk.data[0].Append(Value::BIGINT(NumericCast<int64_t>(insert_gstate.insert_count)));
 
 	return SourceResultType::FINISHED;

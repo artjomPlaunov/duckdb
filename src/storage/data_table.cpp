@@ -1246,8 +1246,7 @@ ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTabl
 
 		// as per chunk on main: the conflicts with committed rows first, then the ones with the own rows
 		if (probe_shared && !first_error.HasError()) {
-			// the index list is locked per chunk only: a concurrent DROP INDEX retires its entry under that lock; an
-			// index created during the scan is checked by the commit's insert, not on unscanned columns
+			// locked per chunk: an index created meanwhile is checked by the commit, not on unscanned columns
 			try {
 				info->indexes.VerifyUniqueIndexes(&storage.GetDeleteIndexes(), rows, nullptr, key_columns);
 			} catch (std::exception &ex) {
@@ -1544,13 +1543,15 @@ void DataTable::VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage,
 }
 
 unique_ptr<TableDeleteState> DataTable::InitializeDelete(TableCatalogEntry &table, ClientContext &context,
-                                                         const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
+                                                         const vector<unique_ptr<BoundConstraint>> &bound_constraints,
+                                                         optional_ptr<StatementDeletedRows> deleted_rows) {
 	// Bind all indexes.
 	info->BindIndexes(context);
 
 	auto binder = Binder::CreateBinder(context);
 	vector<LogicalType> types;
 	auto result = make_uniq<TableDeleteState>();
+	result->deleted_rows = deleted_rows;
 	result->has_delete_constraints = TableHasDeleteConstraints(table);
 	if (result->has_delete_constraints) {
 		// initialize the chunk if there are any constraints to verify

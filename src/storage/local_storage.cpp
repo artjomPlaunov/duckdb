@@ -881,6 +881,8 @@ void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> com
 	for (auto &entry : table_storage) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
+		// every statement checked and indexed its rows at its end
+		D_ASSERT(!storage->HasUnindexedRows());
 		Flush(context, storage->table_ref, *storage, commit_state);
 		entry.second.reset();
 	}

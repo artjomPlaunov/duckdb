@@ -15,12 +15,10 @@ namespace duckdb {
 class ClientContext;
 class DuckTransaction;
 
-//! The foreign key check of a commit, against everything committed before it: the statements of the transaction
-//! checked against its snapshot, so a concurrent commit can have removed a parent or added a child since
+//! The foreign key check of a commit, against the parents removed and children added by commits since the start
 class CommitForeignKeyCheck {
 public:
-	//! Throws a constraint exception if a live row of the transaction references a parent key that no live row holds,
-	//! or a live row references a parent key that the transaction removed. Needs the commit lock.
+	//! Throws if a new row references a missing key or a live row a removed one; needs the commit lock
 	static void Verify(ClientContext &context, DuckTransaction &transaction);
 };
 

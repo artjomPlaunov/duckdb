@@ -156,6 +156,10 @@ public:
 	void AddUnindexedRows(const StorageLockKey &append_key, row_t start, idx_t count);
 	//! Takes the recorded rows, in row order
 	LocalRowRanges TakeUnindexedRows(const StorageLockKey &append_key);
+	//! Whether rows wait for the end of their statement (at commit, where no statement appends)
+	bool HasUnindexedRows() const {
+		return !unindexed_rows.empty();
+	}
 	//! Scans the columns followed by the row id of the live rows in the ranges, in row order
 	void ScanRows(Context &context, DuckTransaction &transaction, const StorageLockKey &flush_key,
 	              const LocalRowRanges &ranges, const vector<StorageIndex> &columns,
@@ -165,8 +169,7 @@ private:
 	//! The transaction-local indexes, shared with the storage of the next version of the table after an ALTER
 	shared_ptr<LocalStorageIndexes> indexes;
 	mutex collections_lock;
-	//! The ranges [start, end) of appended rows that are not checked and indexed yet. Connections that share the
-	//! transaction append concurrently, so a statement's rows need not be contiguous.
+	//! The appended rows not checked and indexed yet (not contiguous: connections sharing the transaction append)
 	LocalRowRanges unindexed_rows;
 };
 

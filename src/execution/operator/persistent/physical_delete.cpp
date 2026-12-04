@@ -68,7 +68,8 @@ class DeleteLocalState : public LocalSinkState {
 public:
 	DeleteLocalState(ClientContext &context, TableCatalogEntry &table,
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints,
-	                 const vector<LogicalType> &return_types, bool return_chunk) {
+	                 const vector<LogicalType> &return_types, bool return_chunk,
+	                 optional_ptr<StatementDeletedRows> referenced_rows) {
 		// For RETURNING: use operator's return types (may include virtual columns)
 		// For non-RETURNING with indexes: use table types for index updates
 		auto types = return_chunk ? return_types : table.GetTypes();
@@ -76,7 +77,7 @@ public:
 		delete_chunk.Initialize(Allocator::Get(context), types, initialize);
 
 		auto &storage = table.GetStorage();
-		delete_state = storage.InitializeDelete(table, context, bound_constraints);
+		delete_state = storage.InitializeDelete(table, context, bound_constraints, referenced_rows);
 
 		if (return_chunk) {
 			// Collect RETURNING rows per-thread, merge into global in Combine()
@@ -105,7 +106,6 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 
 	auto &row_ids = chunk.data[row_id_index];
 	row_ids.Flatten();
-	l_state.delete_state->deleted_rows = g_state.referenced_rows.get();
 
 	// Fast path: no RETURNING and no unique indexes
 	if (!return_chunk && !g_state.has_unique_indexes) {
@@ -266,7 +266,9 @@ unique_ptr<GlobalSinkState> PhysicalDelete::GetGlobalSinkState(ClientContext &co
 }
 
 unique_ptr<LocalSinkState> PhysicalDelete::GetLocalSinkState(ExecutionContext &context) const {
-	return make_uniq<DeleteLocalState>(context.client, tableref, bound_constraints, GetTypes(), return_chunk);
+	auto &g_state = sink_state->Cast<DeleteGlobalState>();
+	return make_uniq<DeleteLocalState>(context.client, tableref, bound_constraints, GetTypes(), return_chunk,
+	                                   g_state.referenced_rows.get());
 }
 
 //===--------------------------------------------------------------------===//

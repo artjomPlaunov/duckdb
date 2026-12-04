@@ -146,18 +146,20 @@ struct KeyRowIdOutput {
 	}
 };
 
-//! Output policy that hands each row ID to a callback, which returns false to stop the scan.
+//! Output policy that hands each row ID of the key of a row to a callback, which returns false to stop the scan.
 struct RowIdCallbackOutput {
-	explicit RowIdCallbackOutput(const std::function<bool(row_t)> &callback) : callback(callback) {
+	RowIdCallbackOutput(const std::function<bool(idx_t row, row_t row_id)> &callback, idx_t row)
+	    : callback(callback), row(row) {
 	}
 
 	bool TryAdd(const row_t row_id) {
-		return callback(row_id);
+		return callback(row, row_id);
 	}
 	void SetKey(const IteratorKey &, const idx_t) {
 	}
 
-	const std::function<bool(row_t)> &callback;
+	const std::function<bool(idx_t row, row_t row_id)> &callback;
+	idx_t row;
 };
 
 //! Scanning state. The scanning output policies allow us to pass in a capacity while scanning, so that when the

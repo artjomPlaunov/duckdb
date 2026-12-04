@@ -573,8 +573,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 	}
 	if (has_changes) {
-		// under the transaction lock: a transaction that starts later has a start time above the commit id.
-		// A failed commit stamps both sides: its undo walk removed index keys and its revert put them back
+		// under the transaction lock; a failed commit removed and restored index keys: it stamps both sides
 		for (auto &table : appended_tables) {
 			table->StampAppend(info.commit_id);
 			if (error.HasError()) {

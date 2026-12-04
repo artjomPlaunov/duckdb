@@ -20,8 +20,7 @@ class DataTable;
 class DuckTableEntry;
 class DuckTransaction;
 
-//! The rows of a table that foreign keys reference and that one statement deleted: the committed rows by row id, the
-//! transaction-local rows by their referenced keys (they cannot be read anymore once deleted)
+//! The referenced rows a statement deleted: committed ones by row id, local ones by key (they are unreadable after)
 class StatementDeletedRows {
 public:
 	StatementDeletedRows(ClientContext &context, DuckTableEntry &table);
@@ -49,8 +48,7 @@ private:
 	ColumnDataCollection local_rows;
 };
 
-//! The foreign key checks at the end of a statement and at commit, against the live rows: the rows the transaction
-//! sees when everything committed so far is visible to it, minus the rows it deleted
+//! Foreign key checks against the live rows: the committed and own rows, minus the ones the transaction deleted
 class ForeignKeyCheck {
 public:
 	//! Called before the foreign key with a partner table is checked: whether to check it

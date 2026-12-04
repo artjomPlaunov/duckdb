@@ -1126,12 +1126,8 @@ void ART::LookupRowIds(DataChunk &chunk, const IndexRowIdCallback &callback) con
 	GenerateKeys<>(arena_allocator, expr_chunk, keys);
 
 	IndexLock l(*this);
-	idx_t row = 0;
-	const std::function<bool(row_t)> row_callback = [&](row_t row_id) {
-		return callback(row, row_id);
-	};
 	const auto empty_key = ARTKey();
-	for (; row < chunk.size(); row++) {
+	for (idx_t row = 0; row < chunk.size(); row++) {
 		if (keys[row].Empty()) {
 			continue;
 		}
@@ -1141,7 +1137,7 @@ void ART::LookupRowIds(DataChunk &chunk, const IndexRowIdCallback &callback) con
 		}
 		Iterator it(*this);
 		it.FindMinimum(leaf_ptr.Get());
-		RowIdCallbackOutput output(row_callback);
+		RowIdCallbackOutput output(callback, row);
 		it.Scan(empty_key, output, false);
 	}
 }

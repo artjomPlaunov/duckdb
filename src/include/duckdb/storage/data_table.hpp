@@ -174,8 +174,10 @@ public:
 	//! Returns the optimistic writer of the corresponding local table.
 	OptimisticDataWriter &GetOptimisticWriter(ClientContext &context);
 
+	//! Initializes a delete; the referenced rows it deletes are added to deleted_rows (else checked per chunk)
 	unique_ptr<TableDeleteState> InitializeDelete(TableCatalogEntry &table, ClientContext &context,
-	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints);
+	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints,
+	                                              optional_ptr<StatementDeletedRows> deleted_rows = nullptr);
 	//! Delete the entries with the specified row identifier from the table
 	idx_t Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry, Vector &row_ids,
 	             idx_t count);
