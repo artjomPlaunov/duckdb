@@ -4,7 +4,7 @@
 #include "duckdb/execution/operator/persistent/physical_insert.hpp"
 #include "duckdb/execution/operator/persistent/physical_update.hpp"
 #include "duckdb/storage/data_table.hpp"
-#include "duckdb/storage/foreign_key_check.hpp"
+#include "duckdb/storage/statement_constraint_state.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -135,11 +135,10 @@ InsertionOrderPreservingMap<string> PhysicalMergeActionSource::ParamsToString() 
 PhysicalMergeInto::PhysicalMergeInto(PhysicalPlan &physical_plan, vector<LogicalType> types, PhysicalOperator &child,
                                      map<MergeActionCondition, vector<unique_ptr<MergeIntoOperator>>> actions_p,
                                      idx_t row_id_index, optional_idx source_marker, bool parallel_p,
-                                     bool return_chunk_p, bool serialize_actions_p,
-                                     optional_ptr<DuckTableEntry> table_p)
+                                     bool return_chunk_p, bool serialize_actions_p)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::MERGE_INTO, std::move(types), 1),
       row_id_index(row_id_index), source_marker(source_marker), parallel(parallel_p), return_chunk(return_chunk_p),
-      serialize_actions(serialize_actions_p), table(table_p) {
+      serialize_actions(serialize_actions_p) {
 	children.push_back(child);
 
 	map<MergeActionCondition, MergeActionRange> ranges;
@@ -369,7 +368,7 @@ public:
 
 class MergeIntoGlobalState : public GlobalSinkState {
 public:
-	MergeIntoGlobalState(ClientContext &context, const PhysicalMergeInto &op) : op(op), table(op.table) {
+	MergeIntoGlobalState(ClientContext &context, const PhysicalMergeInto &op) : op(op) {
 		merged_count = 0;
 		for (auto &action : op.actions) {
 			shared_ptr<PipelineBroadcastExchange> exchange;
@@ -393,13 +392,11 @@ public:
 	}
 
 	const PhysicalMergeInto &op;
-	//! The target table, if it is a DuckDB table
-	optional_ptr<DuckTableEntry> table;
 	//! The result pipelines of the actions can initialize their sources, which verify, concurrently
 	mutex verify_lock;
 	bool verified = false;
-	//! The referenced rows that the delete and update actions deleted
-	unique_ptr<StatementDeletedRows> deleted_rows;
+	//! The statement states of the actions (owned by their sink states), verified together
+	vector<reference<StatementConstraintState>> statement_states;
 	//! The exchange of every action - NULL for actions that have no operator to push data into
 	vector<shared_ptr<PipelineBroadcastExchange>> exchanges;
 	atomic<idx_t> merged_count;
@@ -593,24 +590,37 @@ SinkFinalizeType PhysicalMergeInto::Finalize(Pipeline &pipeline, Event &event, C
 //===--------------------------------------------------------------------===//
 // Source
 //===--------------------------------------------------------------------===//
+void PhysicalMergeInto::FinalizeStatementState(optional_ptr<const PhysicalMergeInto> merge_into,
+                                               optional_ptr<StatementConstraintState> state) {
+	if (!merge_into || !state) {
+		return;
+	}
+	auto &g = merge_into->sink_state->Cast<MergeIntoGlobalState>();
+	lock_guard<mutex> guard(g.verify_lock);
+	g.statement_states.push_back(*state);
+}
+
+void PhysicalMergeInto::VerifyStatementState(ClientContext &context, optional_ptr<const PhysicalMergeInto> merge_into,
+                                             optional_ptr<StatementConstraintState> state) {
+	if (merge_into) {
+		merge_into->VerifyStatementConstraints(context);
+	} else if (state) {
+		state->table.GetStorage().VerifyStatementConstraints(context, *state);
+	}
+}
+
 void PhysicalMergeInto::VerifyStatementConstraints(ClientContext &context) const {
 	auto &g = sink_state->Cast<MergeIntoGlobalState>();
 	lock_guard<mutex> guard(g.verify_lock);
-	if (g.verified || !g.table) {
+	if (g.verified || g.statement_states.empty()) {
 		return;
 	}
-	g.table->GetStorage().VerifyStatementConstraints(context, g.deleted_rows.get());
-	g.verified = true;
-}
-
-void PhysicalMergeInto::AddDeletedRows(unique_ptr<StatementDeletedRows> rows) const {
-	auto &g = sink_state->Cast<MergeIntoGlobalState>();
-	lock_guard<mutex> guard(g.verify_lock);
-	if (g.deleted_rows) {
-		g.deleted_rows->Combine(*rows);
-	} else {
-		g.deleted_rows = std::move(rows);
+	auto &state = g.statement_states[0].get();
+	for (idx_t i = 1; i < g.statement_states.size(); i++) {
+		state.Combine(g.statement_states[i]);
 	}
+	state.table.GetStorage().VerifyStatementConstraints(context, state);
+	g.verified = true;
 }
 
 SourceResultType PhysicalMergeInto::GetDataInternal(ExecutionContext &context, DataChunk &chunk,

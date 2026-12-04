@@ -11,6 +11,10 @@
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_type.hpp"
+#include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
@@ -179,6 +183,7 @@ void MarkLiveKeys(DuckTransaction &transaction, DuckTableEntry &table, const For
 			}
 		}
 	} else {
+		// under the index lock: a key can have many row ids, and its scan stops at the first live one
 		index->LookupRowIds(keys, [&](idx_t i, row_t row_id) {
 			if (!found[i]) {
 				found[i] = IsLive(transaction, data_table, row_id);
@@ -451,7 +456,7 @@ void StatementDeletedRows::AddRows(ClientContext &context, DataChunk &keys) {
 		rows.Append(keys);
 		return;
 	}
-	// the statement changes no child table: whether a live child references a key is final
+	// this DML operator modifies only its target table: whether a live child references a key is final
 	auto &transaction = DuckTransaction::Get(context, table.ParentCatalog());
 	auto check = CreateRemovedKeyCheck(context, transaction, table, key_columns);
 	SelectionVector sel(STANDARD_VECTOR_SIZE);
@@ -471,6 +476,11 @@ void StatementDeletedRows::Combine(StatementDeletedRows &other) {
 	}
 	lock_guard<mutex> guard(lock);
 	rows.Combine(other.rows);
+}
+
+void StatementDeletedRows::Reset() {
+	lock_guard<mutex> guard(lock);
+	rows.Reset();
 }
 
 void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, StatementDeletedRows &deleted_rows) {
@@ -577,6 +587,15 @@ bool ForeignKeyCheck::HasMissingParentKeys(ClientContext &context, DuckTableEntr
 	return FindMissingKey(transaction, parent, foreign_key, keys).IsValid();
 }
 
+void ForeignKeyCheck::VerifyParentKeys(ClientContext &context, DuckTableEntry &child, const ForeignKeyInfo &foreign_key,
+                                       DataChunk &chunk) {
+	auto &transaction = DuckTransaction::Get(context, child.ParentCatalog());
+	auto &parent = GetPartner(transaction, child, foreign_key);
+	DataChunk keys;
+	MapKeyColumns(chunk, foreign_key.fk_keys, foreign_key.pk_keys, parent.GetStorage().GetTypes(), keys);
+	VerifyChildKeys(transaction, parent, foreign_key, keys);
+}
+
 void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
                                     optional_ptr<const LocalRowRanges> ranges, const PartnerFilter &filter) {
 	if (storage.is_dropped) {
@@ -621,6 +640,38 @@ void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &tra
 			                 VerifyChildKeys(transaction, partner.parent, partner.foreign_key, keys);
 		                 }
 	                 });
+}
+
+void ForeignKeyCheck::VerifyCommit(ClientContext &context, DuckTransaction &transaction) {
+	auto log_check = [&](DuckTableEntry &entry, const char *side) {
+		DUCKDB_LOG(context, TransactionLogType, entry.ParentCatalog().GetAttached(), side,
+		           transaction.GetTransactionId());
+	};
+	for (auto &storage : transaction.GetLocalStorage().GetStorages()) {
+		auto entry = storage->table_entry.load();
+		if (storage->is_dropped || !entry) {
+			continue;
+		}
+		// the statements checked the keys against everything committed before the transaction started
+		auto has_live_rows = storage->GetCollection().GetTotalRows() > storage->deleted_rows;
+		// WAL replay appends duplicates: the rows were checked when they were committed
+		if (has_live_rows && storage->index_append_mode != IndexAppendMode::INSERT_DUPLICATES) {
+			VerifyNewRows(context, transaction, *storage, nullptr, [&](DuckTableEntry &parent, const ForeignKeyInfo &) {
+				if (!parent.GetStorage().GetDataTableInfo()->KeysRemovedSince(transaction.start_time)) {
+					return false;
+				}
+				log_check(*entry, "Foreign key commit check of referencing rows");
+				return true;
+			});
+		}
+		VerifyRemovedKeys(context, transaction, *storage, [&](DuckTableEntry &child, const ForeignKeyInfo &) {
+			if (!child.GetStorage().GetDataTableInfo()->AppendedSince(transaction.start_time)) {
+				return false;
+			}
+			log_check(*entry, "Foreign key commit check of removed keys");
+			return true;
+		});
+	}
 }
 
 } // namespace duckdb

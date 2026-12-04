@@ -15,7 +15,6 @@ namespace duckdb {
 class DataTable;
 class DuckTableEntry;
 class PhysicalMergeInto;
-class StatementDeletedRows;
 
 //! Physically delete data from a table
 class PhysicalDelete : public PhysicalOperator {

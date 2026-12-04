@@ -1,5 +1,4 @@
 #include "duckdb/transaction/duck_transaction_manager.hpp"
-#include "duckdb/transaction/commit_foreign_keys.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/logging/log_manager.hpp"
@@ -17,6 +16,7 @@
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/storage/foreign_key_check.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection_manager.hpp"
@@ -461,7 +461,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	bool has_changes = !error.HasError() && transaction.ChangesMade() && db.HasStorageManager();
 	// the tables this commit appends to and deletes from, stamped once it is done
 	vector<shared_ptr<DataTableInfo>> appended_tables;
-	vector<shared_ptr<DataTableInfo>> deleted_tables;
 	bool should_write_to_wal = has_changes && transaction.ShouldWriteToWAL(db);
 	if (has_changes) {
 		// appending the local storage and writing the WAL can take long: other transactions run meanwhile
@@ -477,11 +476,10 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				appended_tables.push_back(storage->table_ref.get().GetDataTableInfo());
 			}
 		}
-		deleted_tables = transaction.GetDeletedTables();
 		if (!error.HasError()) {
 			// the statements checked the foreign keys before the commits since: check them against those
 			try {
-				CommitForeignKeyCheck::Verify(context, transaction);
+				ForeignKeyCheck::VerifyCommit(context, transaction);
 			} catch (std::exception &ex) {
 				error = ErrorData(ex);
 			}
@@ -580,7 +578,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				table->StampKeyRemoval(info.commit_id);
 			}
 		}
-		for (auto &table : deleted_tables) {
+		for (auto &table : undo_properties.deleted_tables) {
 			table->StampKeyRemoval(info.commit_id);
 			if (error.HasError()) {
 				table->StampAppend(info.commit_id);

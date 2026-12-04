@@ -35,6 +35,8 @@ public:
 	void AddLocalRows(ClientContext &context, DataTable &table, Vector &row_ids, idx_t count);
 	//! Moves the rows of a thread or a MERGE INTO action into this one; concurrent callers are serialized
 	void Combine(StatementDeletedRows &other);
+	//! Removes the rows, once they are checked
+	void Reset();
 
 private:
 	friend class ForeignKeyCheck;
@@ -66,9 +68,15 @@ public:
 	//! Whether a non-NULL key of the chunk (in the layout of the child table) has no live parent
 	static bool HasMissingParentKeys(ClientContext &context, DuckTableEntry &child, const ForeignKeyInfo &foreign_key,
 	                                 DataChunk &chunk);
+	//! Throws if a non-NULL key of the chunk (in the layout of the child table) has no live parent
+	static void VerifyParentKeys(ClientContext &context, DuckTableEntry &child, const ForeignKeyInfo &foreign_key,
+	                             DataChunk &chunk);
 	//! Throws if a non-NULL child key of the live local rows in the ranges (all rows if none) has no live parent
 	static void VerifyNewRows(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
 	                          optional_ptr<const LocalRowRanges> ranges, const PartnerFilter &filter = nullptr);
+	//! The check of a commit, against the parents removed and children added by commits since the start: throws if
+	//! a new row references a missing key or a live row a removed one; needs the commit lock
+	static void VerifyCommit(ClientContext &context, DuckTransaction &transaction);
 };
 
 } // namespace duckdb

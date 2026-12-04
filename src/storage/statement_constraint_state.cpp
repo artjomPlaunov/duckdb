@@ -1,0 +1,77 @@
+#include "duckdb/storage/statement_constraint_state.hpp"
+
+#include "duckdb/common/algorithm.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/storage/table/delete_state.hpp"
+
+namespace duckdb {
+
+StatementConstraintState::StatementConstraintState(ClientContext &context, DuckTableEntry &table, bool deletes)
+    : table(table) {
+	if (deletes && StatementDeletedRows::IsReferenced(table)) {
+		deleted_rows = make_uniq<StatementDeletedRows>(context, table);
+	}
+}
+
+unique_ptr<StatementConstraintState> StatementConstraintState::Create(ClientContext &context, DuckTableEntry &table,
+                                                                      bool deletes) {
+	// another connection can use the rows of the transaction before the statement ends
+	if (context.transaction.IsInSharedTransaction()) {
+		return nullptr;
+	}
+	return make_uniq<StatementConstraintState>(context, table, deletes);
+}
+
+void StatementConstraintState::AddNewRows(row_t start, idx_t count) {
+	if (count == 0) {
+		return;
+	}
+	auto end = start + NumericCast<row_t>(count);
+	lock_guard<mutex> guard(lock);
+	if (!new_rows.empty() && new_rows.back().second == start) {
+		new_rows.back().second = end;
+		return;
+	}
+	new_rows.emplace_back(start, end);
+}
+
+LocalRowRanges StatementConstraintState::TakeNewRows() {
+	lock_guard<mutex> guard(lock);
+	LocalRowRanges result;
+	std::swap(result, new_rows);
+	// the appends of one operator are in row order, the ones of the MERGE INTO actions are combined
+	std::sort(result.begin(), result.end());
+	return result;
+}
+
+void StatementConstraintState::Combine(StatementConstraintState &other) {
+	D_ASSERT(&table == &other.table);
+	{
+		lock_guard<mutex> guard(lock);
+		lock_guard<mutex> other_guard(other.lock);
+		new_rows.insert(new_rows.end(), other.new_rows.begin(), other.new_rows.end());
+		other.new_rows.clear();
+	}
+	if (other.missing_parent_keys) {
+		missing_parent_keys = true;
+	}
+	if (!other.deleted_rows) {
+		return;
+	}
+	if (deleted_rows) {
+		deleted_rows->Combine(*other.deleted_rows);
+	} else {
+		deleted_rows = std::move(other.deleted_rows);
+	}
+}
+
+void StatementConstraintState::Combine(TableDeleteState &delete_state) {
+	if (!delete_state.deleted_rows) {
+		return;
+	}
+	D_ASSERT(delete_state.statement_state.get() == this && deleted_rows);
+	deleted_rows->Combine(*delete_state.deleted_rows);
+	delete_state.deleted_rows.reset();
+}
+
+} // namespace duckdb
