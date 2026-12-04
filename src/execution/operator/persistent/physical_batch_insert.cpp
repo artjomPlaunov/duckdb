@@ -70,7 +70,8 @@ class BatchInsertGlobalState : public GlobalSinkState {
 public:
 	BatchInsertGlobalState(ClientContext &context, DuckTableEntry &table, const idx_t minimum_memory_per_thread)
 	    : memory_manager(context, minimum_memory_per_thread), table(table), insert_count(0),
-	      optimistically_written(false), minimum_memory_per_thread(minimum_memory_per_thread) {
+	      optimistically_written(false), minimum_memory_per_thread(minimum_memory_per_thread),
+	      constraint_mode(DataTable::GetStatementConstraintMode(context)) {
 		row_group_size = table.GetStorage().GetRowGroupSize();
 		table.GetStorage().BindIndexes(context);
 	}
@@ -85,6 +86,7 @@ public:
 	idx_t next_start = 0;
 	atomic<bool> optimistically_written;
 	idx_t minimum_memory_per_thread;
+	AppendConstraintMode constraint_mode;
 
 	bool ReadyToMerge(const idx_t count) const;
 	void ScheduleMergeTasks(ClientContext &context, const idx_t min_batch_index);
@@ -480,7 +482,7 @@ SinkResultType PhysicalBatchInsert::Sink(ExecutionContext &context, DataChunk &i
 	auto &local_storage = LocalStorage::Get(context.client, storage.db);
 	auto local_table_storage = local_storage.GetStorage(table.GetStorage());
 	storage.VerifyAppendConstraints(*lstate.constraint_state, context.client, insert_chunk, local_table_storage,
-	                                nullptr, AppendConstraintMode::STATEMENT_END);
+	                                nullptr, gstate.constraint_mode);
 
 	auto &optimistic_collection = table.GetStorage().GetOptimisticCollection(context.client, lstate.collection_index);
 	auto &collection = *optimistic_collection.collection;
@@ -586,7 +588,7 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 		// finally, merge the row groups into the local storage
 		for (const auto collection_index : final_collections) {
 			auto &collection = data_table.GetOptimisticCollection(context, collection_index);
-			data_table.LocalMerge(context, table, collection, AppendConstraintMode::STATEMENT_END);
+			data_table.LocalMerge(context, table, collection, g_state.constraint_mode);
 			data_table.ResetOptimisticCollection(context, collection_index);
 		}
 
@@ -600,8 +602,7 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 	// We are writing a small amount of data to disk.
 	// Thus, we append directly to the transaction local storage.
 	LocalAppendState append_state;
-	data_table.InitializeLocalAppend(append_state, table, context, bound_constraints,
-	                                 AppendConstraintMode::STATEMENT_END);
+	data_table.InitializeLocalAppend(append_state, table, context, bound_constraints, g_state.constraint_mode);
 	auto &transaction = DuckTransaction::Get(context, table.catalog);
 	for (auto &entry : g_state.collections) {
 		if (entry.type != RowGroupBatchType::NOT_FLUSHED) {

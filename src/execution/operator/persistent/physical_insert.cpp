@@ -44,8 +44,7 @@ PhysicalInsert::PhysicalInsert(PhysicalPlan &physical_plan, vector<LogicalType> 
       set_expressions(std::move(set_expressions)), set_columns(std::move(set_columns)), set_types(std::move(set_types)),
       on_conflict_condition(std::move(on_conflict_condition_p)), do_update_condition(std::move(do_update_condition_p)),
       conflict_target(std::move(conflict_target_p)), update_is_del_and_insert(update_is_del_and_insert),
-      constraint_mode(action_type == OnConflictAction::THROW ? AppendConstraintMode::STATEMENT_END
-                                                             : AppendConstraintMode::PER_CHUNK) {
+      statement_end_checks(action_type == OnConflictAction::THROW) {
 	if (action_type == OnConflictAction::THROW) {
 		return;
 	}
@@ -67,8 +66,7 @@ PhysicalInsert::PhysicalInsert(PhysicalPlan &physical_plan, LogicalOperator &op,
                                unique_ptr<BoundCreateTableInfo> info_p, idx_t estimated_cardinality, bool parallel)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::CREATE_TABLE_AS, op.types, estimated_cardinality),
       insert_table(nullptr), return_chunk(false), schema(&schema), info(std::move(info_p)), parallel(parallel),
-      action_type(OnConflictAction::THROW), update_is_del_and_insert(false),
-      constraint_mode(AppendConstraintMode::STATEMENT_END) {
+      action_type(OnConflictAction::THROW), update_is_del_and_insert(false), statement_end_checks(true) {
 	GetInsertInfo(*info, insert_types);
 }
 
@@ -84,8 +82,8 @@ void PhysicalInsert::GetInsertInfo(const BoundCreateTableInfo &info, vector<Logi
 //===--------------------------------------------------------------------===//
 
 InsertGlobalState::InsertGlobalState(ClientContext &context, const vector<LogicalType> &return_types,
-                                     DuckTableEntry &table)
-    : table(table), insert_count(0), return_collection(context, return_types) {
+                                     DuckTableEntry &table, AppendConstraintMode constraint_mode)
+    : table(table), constraint_mode(constraint_mode), insert_count(0), return_collection(context, return_types) {
 	table.GetStorage().BindIndexes(context);
 }
 
@@ -133,7 +131,9 @@ unique_ptr<GlobalSinkState> PhysicalInsert::GetGlobalSinkState(ClientContext &co
 		D_ASSERT(insert_table->IsDuckTable());
 		table = insert_table;
 	}
-	auto result = make_uniq<InsertGlobalState>(context, GetTypes(), *table);
+	auto constraint_mode =
+	    statement_end_checks ? DataTable::GetStatementConstraintMode(context) : AppendConstraintMode::PER_CHUNK;
+	auto result = make_uniq<InsertGlobalState>(context, GetTypes(), *table, constraint_mode);
 	return std::move(result);
 }
 
@@ -531,7 +531,7 @@ idx_t PhysicalInsert::OnConflictHandling(DuckTableEntry &table, ExecutionContext
 		auto &constraint_state = lstate.GetConstraintState(data_table, table);
 		auto storage = local_storage.GetStorage(data_table);
 		data_table.VerifyAppendConstraints(constraint_state, context.client, insert_chunk, storage, nullptr,
-		                                   constraint_mode);
+		                                   gstate.constraint_mode);
 		return 0;
 	}
 
@@ -628,7 +628,7 @@ SinkResultType PhysicalInsert::Sink(ExecutionContext &context, DataChunk &insert
 		}
 		// When action_type is throw, we already verify constraints in `OnConflictHandling`
 		storage.LocalAppend(table, context.client, insert_chunk, bound_constraints,
-		                    action_type == OnConflictAction::THROW, constraint_mode);
+		                    action_type == OnConflictAction::THROW, gstate.constraint_mode);
 		if (action_type == OnConflictAction::UPDATE && lstate.update_chunk.size() != 0) {
 			(void)HandleInsertConflicts<true>(table, context, lstate, gstate, lstate.update_chunk, *this);
 			(void)HandleInsertConflicts<false>(table, context, lstate, gstate, lstate.update_chunk, *this);
@@ -706,7 +706,8 @@ SinkCombineResultType PhysicalInsert::Combine(ExecutionContext &context, Operato
 		gstate.unmerged_collections.push_back(lstate.collection_index);
 	} else {
 		// we have written rows to disk optimistically - merge directly into the transaction-local storage
-		gstate.table.GetStorage().LocalMerge(context.client, gstate.table, optimistic_collection, constraint_mode);
+		gstate.table.GetStorage().LocalMerge(context.client, gstate.table, optimistic_collection,
+		                                     gstate.constraint_mode);
 		auto &optimistic_writer = gstate.table.GetStorage().GetOptimisticWriter(context.client);
 		optimistic_writer.Merge(context.client.GetContext(), *lstate.optimistic_writer);
 	}
@@ -740,9 +741,9 @@ private:
 class MergeCollectionsEvent : public BasePipelineEvent {
 public:
 	MergeCollectionsEvent(Pipeline &pipeline_p, ClientContext &context, const PhysicalInsert &op, DuckTableEntry &table,
-	                      vector<unique_ptr<CollectionMerger>> mergers_p)
-	    : BasePipelineEvent(pipeline_p), context(context), op(op), table(table), mergers(std::move(mergers_p)),
-	      merged_collections(mergers.size(), PhysicalIndex(DConstants::INVALID_INDEX)) {
+	                      AppendConstraintMode constraint_mode, vector<unique_ptr<CollectionMerger>> mergers_p)
+	    : BasePipelineEvent(pipeline_p), context(context), op(op), table(table), constraint_mode(constraint_mode),
+	      mergers(std::move(mergers_p)), merged_collections(mergers.size(), PhysicalIndex(DConstants::INVALID_INDEX)) {
 	}
 
 public:
@@ -763,7 +764,7 @@ public:
 		auto &optimistic_writer = data_table.GetOptimisticWriter(context);
 		for (idx_t i = 0; i < mergers.size(); i++) {
 			auto &collection = data_table.GetOptimisticCollection(context, merged_collections[i]);
-			data_table.LocalMerge(context, table, collection, op.constraint_mode);
+			data_table.LocalMerge(context, table, collection, constraint_mode);
 			data_table.ResetOptimisticCollection(context, merged_collections[i]);
 			optimistic_writer.Merge(context.GetContext(), *writers[i]);
 		}
@@ -774,6 +775,7 @@ private:
 	ClientContext &context;
 	const PhysicalInsert &op;
 	DuckTableEntry &table;
+	AppendConstraintMode constraint_mode;
 	vector<unique_ptr<CollectionMerger>> mergers;
 	vector<unique_ptr<OptimisticDataWriter>> writers;
 	vector<PhysicalIndex> merged_collections;
@@ -792,7 +794,7 @@ SinkFinalizeType PhysicalInsert::Finalize(Pipeline &pipeline, Event &event, Clie
 	if (gstate.insert_count < row_group_size) {
 		// we are inserting a small amount of data - append directly to the transaction-local storage
 		LocalAppendState append_state;
-		data_table.InitializeLocalAppend(append_state, table, context, bound_constraints, constraint_mode);
+		data_table.InitializeLocalAppend(append_state, table, context, bound_constraints, gstate.constraint_mode);
 		auto &transaction = DuckTransaction::Get(context, table.catalog);
 		for (auto &collection_index : gstate.unmerged_collections) {
 			auto &optimistic_collection = data_table.GetOptimisticCollection(context, collection_index);
@@ -828,7 +830,8 @@ SinkFinalizeType PhysicalInsert::Finalize(Pipeline &pipeline, Event &event, Clie
 	gstate.unmerged_collections.clear();
 
 	// compact the merge sets in parallel through a new pipeline event
-	auto merge_event = make_shared_ptr<MergeCollectionsEvent>(pipeline, context, *this, table, std::move(mergers));
+	auto merge_event = make_shared_ptr<MergeCollectionsEvent>(pipeline, context, *this, table, gstate.constraint_mode,
+	                                                          std::move(mergers));
 	event.InsertEvent(std::move(merge_event));
 	return SinkFinalizeType::READY;
 }
@@ -856,7 +859,7 @@ unique_ptr<GlobalSourceState> PhysicalInsert::GetGlobalSourceState(ClientContext
 	// the end of the statement: before any row is returned
 	if (merge_into) {
 		merge_into->VerifyStatementConstraints(context);
-	} else if (constraint_mode == AppendConstraintMode::STATEMENT_END) {
+	} else if (statement_end_checks) {
 		auto &gstate = sink_state->Cast<InsertGlobalState>();
 		gstate.table.GetStorage().VerifyStatementConstraints(context);
 	}

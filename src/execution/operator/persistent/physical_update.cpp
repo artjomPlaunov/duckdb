@@ -64,10 +64,12 @@ public:
 	explicit UpdateGlobalState(ClientContext &context, DuckTableEntry &tableref,
 	                           const vector<LogicalType> &return_types, bool update_is_del_and_insert,
 	                           const vector<unique_ptr<Expression>> &expressions)
-	    : updated_count(0), return_collection(context, return_types) {
+	    : updated_count(0), return_collection(context, return_types),
+	      constraint_mode(DataTable::GetStatementConstraintMode(context)) {
 		if (update_is_del_and_insert) {
 			updated_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
-			if (StatementDeletedRows::IsReferenced(tableref)) {
+			if (constraint_mode == AppendConstraintMode::STATEMENT_END &&
+			    StatementDeletedRows::IsReferenced(tableref)) {
 				referenced_rows = make_uniq<StatementDeletedRows>(context, tableref);
 			}
 			return;
@@ -97,6 +99,7 @@ public:
 	atomic<idx_t> updated_count;
 	unique_ptr<RowIdDeduplicator> updated_rows;
 	ColumnDataCollection return_collection;
+	AppendConstraintMode constraint_mode;
 	//! The deleted rows that foreign keys reference, checked at the end of the statement
 	unique_ptr<StatementDeletedRows> referenced_rows;
 	//! The types of the staged in-place updates: the updated columns followed by the row ids
@@ -329,7 +332,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	mock_chunk.CheckCardinality(update_count);
 
 	table.LocalAppend(tableref, context.client, mock_chunk, bound_constraints, del_row_ids, delete_chunk,
-	                  AppendConstraintMode::STATEMENT_END);
+	                  g_state.constraint_mode);
 	if (return_chunk) {
 		if (capture_old_rows) {
 			// Apply the dedup/del+insert selection vector to the OLD columns so they line up with the NEW image.

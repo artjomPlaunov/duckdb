@@ -1186,6 +1186,11 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, Colum
 	storage.FinalizeLocalAppend(append_state);
 }
 
+AppendConstraintMode DataTable::GetStatementConstraintMode(ClientContext &context) {
+	return context.transaction.IsInSharedTransaction() ? AppendConstraintMode::PER_CHUNK
+	                                                   : AppendConstraintMode::STATEMENT_END;
+}
+
 void DataTable::VerifyStatementConstraints(ClientContext &context, optional_ptr<StatementDeletedRows> deleted_rows) {
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto storage = transaction.GetLocalStorage().GetStorage(*this);

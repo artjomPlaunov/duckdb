@@ -1,0 +1,45 @@
+# name: test/sql/transactions/join_transaction_statement_end_fk.test_slow
+# description: Connections of a shared transaction reference the parent rows that another one is inserting
+# group: [transactions]
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY, g INTEGER);
+
+statement ok
+CREATE TABLE c (pid INTEGER REFERENCES p (id));
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 4
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+loop r 0 40
+
+statement ok
+INSERT INTO p SELECT {r} * 100000 + range, 0 FROM range(50000) WHERE {threadid} = 0 RETURNING id
+
+statement ok
+INSERT INTO c SELECT id FROM p WHERE id % 4 = {threadid} AND {threadid} > 0 ORDER BY id DESC LIMIT 200
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
+----
+0

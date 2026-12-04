@@ -30,11 +30,14 @@ class TableCatalogEntry;
 //===--------------------------------------------------------------------===//
 class InsertGlobalState : public GlobalSinkState {
 public:
-	explicit InsertGlobalState(ClientContext &context, const vector<LogicalType> &return_types, DuckTableEntry &table);
+	InsertGlobalState(ClientContext &context, const vector<LogicalType> &return_types, DuckTableEntry &table,
+	                  AppendConstraintMode constraint_mode);
 
 public:
 	mutex lock;
 	DuckTableEntry &table;
+	//! The constraint mode of the statement
+	AppendConstraintMode constraint_mode;
 	idx_t insert_count;
 	ColumnDataCollection return_collection;
 	//! Leftover thread-local collections (smaller than a row group) that are compacted and merged in Finalize.
@@ -120,8 +123,8 @@ public:
 	unordered_set<column_t> conflict_target;
 	//! True, if the INSERT OR REPLACE requires delete + insert.
 	bool update_is_del_and_insert;
-	//! When the unique keys are probed: per chunk to resolve conflicts, else at the end of the statement
-	AppendConstraintMode constraint_mode;
+	//! Whether the plan allows checking the keys at the end of the statement (not to resolve conflicts per chunk)
+	bool statement_end_checks;
 	//! The MERGE INTO that this insert is an action of, which verifies the statement's constraints
 	optional_ptr<const PhysicalMergeInto> merge_into;
 

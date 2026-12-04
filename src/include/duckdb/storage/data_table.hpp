@@ -159,6 +159,8 @@ public:
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints,
 	                 optional_ptr<const vector<LogicalIndex>> column_ids,
 	                 AppendConstraintMode constraint_mode = AppendConstraintMode::PER_CHUNK);
+	//! The constraint mode of a statement: per chunk if connections share the transaction (they see the rows at once)
+	static AppendConstraintMode GetStatementConstraintMode(ClientContext &context);
 	//! Verifies the end-of-statement constraints of the rows the statement appended and the referenced rows it deleted
 	void VerifyStatementConstraints(ClientContext &context, optional_ptr<StatementDeletedRows> deleted_rows = nullptr);
 	//! Merge a row group collection into the transaction-local storage

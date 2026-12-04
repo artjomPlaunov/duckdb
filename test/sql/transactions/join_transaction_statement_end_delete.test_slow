@@ -1,0 +1,48 @@
+# name: test/sql/transactions/join_transaction_statement_end_delete.test_slow
+# description: Connections of a shared transaction delete the rows that another one is inserting
+# group: [transactions]
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY, g INTEGER);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 4
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+loop r 0 40
+
+statement ok
+INSERT INTO p SELECT {r} * 100000 + range, 0 FROM range(50000) WHERE {threadid} = 0 RETURNING id
+
+statement ok
+DELETE FROM p WHERE id % 4 = {threadid} AND g = 0 AND {threadid} > 0
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+COMMIT
+
+# the last insert can be after the last deletes
+query I
+SELECT count(*) <= 40 * 50000 FROM p
+----
+true
+
+query I
+SELECT count(*) FROM (SELECT id FROM p GROUP BY id HAVING count(*) > 1)
+----
+0

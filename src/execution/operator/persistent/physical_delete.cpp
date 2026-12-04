@@ -44,7 +44,8 @@ public:
 		if (return_chunk) {
 			deleted_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 		}
-		if (StatementDeletedRows::IsReferenced(table)) {
+		auto statement_end = DataTable::GetStatementConstraintMode(context) == AppendConstraintMode::STATEMENT_END;
+		if (statement_end && StatementDeletedRows::IsReferenced(table)) {
 			referenced_rows = make_uniq<StatementDeletedRows>(context, table);
 		}
 	}
