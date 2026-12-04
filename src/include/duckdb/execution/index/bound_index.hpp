@@ -18,6 +18,8 @@
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/storage/index.hpp"
 
+#include <functional>
+
 namespace duckdb {
 class BoundIndex;
 
@@ -52,6 +54,9 @@ public:
 //! Identifies the logical purpose of a delta owned by an index entry.
 //! ADDED_DATA and REMOVED_DATA hold the changes made during a checkpoint or while CREATE INDEX builds the index.
 enum class IndexDeltaType : uint8_t { DELETED_ROWS_IN_USE, ADDED_DATA, REMOVED_DATA };
+
+//! Receives the row ids of the key of one row of a lookup
+using IndexRowIdsCallback = std::function<void(idx_t row, const unsafe_vector<row_t> &row_ids)>;
 
 //! The index is an abstract base class that serves as the basis for indexes
 class BoundIndex : public Index {
@@ -121,6 +126,11 @@ public:
 	//! Verifies the constraint for a chunk of data.
 	virtual void VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictManager &manager)
 	    DUCKDB_EXCLUDES(lock);
+	//! Calls the callback with the row ids of the key of each row of the chunk (none if the index does not hold the
+	//! key); rows with a NULL key are skipped
+	virtual void LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback) const DUCKDB_EXCLUDES(lock);
+	//! Appends the row ids of every key of the index
+	virtual void GetAllRowIds(unsafe_vector<row_t> &row_ids) const DUCKDB_EXCLUDES(lock);
 
 	//! Resets all index storage, clearing the index entirely. The index lock must be held.
 	virtual void ResetStorage(IndexLock &index_lock) DUCKDB_REQUIRES(index_lock) = 0;

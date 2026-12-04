@@ -57,6 +57,14 @@ void BoundIndex::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, Confl
 	throw NotImplementedException("this implementation of VerifyConstraint does not exist.");
 }
 
+void BoundIndex::LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback) const {
+	throw NotImplementedException("this implementation of LookupRowIds does not exist.");
+}
+
+void BoundIndex::GetAllRowIds(unsafe_vector<row_t> &row_ids) const {
+	throw NotImplementedException("this implementation of GetAllRowIds does not exist.");
+}
+
 void BoundIndex::ResetStorage() {
 	IndexLock index_lock(*this);
 	ResetStorage(index_lock);

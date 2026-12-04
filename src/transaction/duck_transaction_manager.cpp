@@ -1,4 +1,5 @@
 #include "duckdb/transaction/duck_transaction_manager.hpp"
+#include "duckdb/transaction/commit_foreign_keys.hpp"
 #include "duckdb/logging/log_manager.hpp"
 
 #include "duckdb/main/client_data.hpp"
@@ -466,6 +467,14 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		held_commit_lock = db.GetStorageManager().GetCommitLock();
 		// a commit that failed while we waited for the commit lock may have invalidated the database
 		error = db.InvalidationError("commit");
+		if (!error.HasError()) {
+			// the statements checked the foreign keys against their snapshots: check them against every commit
+			try {
+				CommitForeignKeyCheck::Verify(context, transaction);
+			} catch (std::exception &ex) {
+				error = ErrorData(ex);
+			}
+		}
 
 		if (!error.HasError() && !skip_wal_write_due_to_checkpoint) {
 			error = transaction.AppendLocalStorage(context, db, commit_state);

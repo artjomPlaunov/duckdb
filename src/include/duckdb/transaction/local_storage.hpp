@@ -259,6 +259,8 @@ public:
 	bool CanFetch(DataTable &table, const row_t row_id);
 	TableIndexList &GetIndexes(Context &context, DataTable &table);
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table);
+	//! The storages of the tables the transaction changed
+	vector<shared_ptr<LocalTableStorage>> GetStorages() const;
 
 	void VerifyNewConstraint(Context &context, DataTable &parent, const BoundConstraint &constraint);
 

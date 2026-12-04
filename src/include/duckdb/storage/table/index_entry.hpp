@@ -164,6 +164,11 @@ public:
 	//! Verifies a foreign key constraint against the physical index and its checkpoint deltas.
 	void VerifyForeignKey(const shared_ptr<IndexEntry> &delete_entry, DataChunk &chunk,
 	                      ConflictManager &conflict_manager);
+	//! Calls the callback with the row ids of the key of each row of the chunk, in the physical index and then in the
+	//! rows a running checkpoint added
+	void LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback);
+	//! Appends the row ids of every key of the physical index
+	void GetAllRowIds(unsafe_vector<row_t> &row_ids);
 	//! Constructs the physical index's constraint violation message.
 	string GetConstraintViolationMessage(VerifyExistenceType verify_type, idx_t failed_index, DataChunk &input) const;
 	//! Verifies that the physical index is not updated by the given columns.

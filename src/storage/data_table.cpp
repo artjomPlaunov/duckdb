@@ -677,7 +677,7 @@ void DataTable::FetchCommitted(DataChunk &result, const vector<StorageIndex> &co
 	row_groups->Fetch(commit_transaction, result, column_ids, row_identifiers, fetch_count, state);
 }
 
-bool DataTable::CanFetch(DuckTransaction &transaction, const row_t row_id) {
+bool DataTable::CanFetch(TransactionData transaction, const row_t row_id) {
 	return row_groups->CanFetch(transaction, row_id);
 }
 

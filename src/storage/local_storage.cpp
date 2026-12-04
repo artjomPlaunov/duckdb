@@ -929,6 +929,10 @@ void LocalStorage::FetchChunk(DataTable &table, const Vector &row_ids, idx_t cou
 	storage->GetCollection().Fetch(transaction, chunk, col_ids, row_ids, count, fetch_state);
 }
 
+vector<shared_ptr<LocalTableStorage>> LocalStorage::GetStorages() const {
+	return table_manager.GetEntries();
+}
+
 bool LocalStorage::CanFetch(DataTable &table, const row_t row_id) {
 	auto storage = table_manager.GetStorage(table);
 	if (!storage) {

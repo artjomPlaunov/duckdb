@@ -482,6 +482,21 @@ void IndexEntry::VerifyForeignKey(const shared_ptr<IndexEntry> &delete_entry, Da
 	}
 }
 
+void IndexEntry::LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback) {
+	auto entry_lock = lock.GetSharedLock();
+	D_ASSERT(owned_index->IsBound());
+	owned_index->Cast<BoundIndex>().LookupRowIds(chunk, callback);
+	if (auto delta = deltas.Find(IndexDeltaType::ADDED_DATA)) {
+		delta->LookupRowIds(chunk, callback);
+	}
+}
+
+void IndexEntry::GetAllRowIds(unsafe_vector<row_t> &row_ids) {
+	auto entry_lock = lock.GetSharedLock();
+	D_ASSERT(owned_index->IsBound());
+	owned_index->Cast<BoundIndex>().GetAllRowIds(row_ids);
+}
+
 string IndexEntry::GetConstraintViolationMessage(const VerifyExistenceType verify_type, const idx_t failed_index,
                                                  DataChunk &input) const {
 	auto entry_lock = lock.GetSharedLock();

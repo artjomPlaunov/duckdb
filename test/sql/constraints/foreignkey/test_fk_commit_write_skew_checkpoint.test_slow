@@ -1,0 +1,228 @@
+# name: test/sql/constraints/foreignkey/test_fk_commit_write_skew_checkpoint.test_slow
+# description: The foreign key check of a commit sees the rows that commits added and removed while a checkpoint runs
+# group: [foreignkey]
+
+require skip_reload
+
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/fk_commit_write_skew_checkpoint.db' AS db;
+
+statement ok
+CREATE TABLE db.p (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE db.c (pid INTEGER REFERENCES p (id));
+
+statement ok
+INSERT INTO db.p SELECT range FROM range(10);
+
+statement ok
+CHECKPOINT db;
+
+# an open transaction keeps the checkpoints concurrent with the commits
+statement ok con_old
+BEGIN;
+
+statement ok con_old
+SELECT * FROM db.p;
+
+statement ok
+INSERT INTO db.p VALUES (100);
+
+statement ok
+SET GLOBAL debug_checkpoint_sleep_ms = 2000;
+
+# a parent that was committed while the checkpoint runs, deleted by the transaction that inserts its child
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CHECKPOINT db;
+
+onlyif threadid=1
+sleep 400 millisecond
+
+onlyif threadid=1
+statement ok
+INSERT INTO db.p VALUES (50);
+
+onlyif threadid=1
+statement ok
+BEGIN;
+
+onlyif threadid=1
+statement ok
+DELETE FROM db.p WHERE id = 50;
+
+onlyif threadid=1
+statement maybe
+INSERT INTO db.c VALUES (50);
+----
+does not exist in the referenced table
+
+onlyif threadid=1
+statement maybe
+COMMIT;
+----
+<REGEX>:.*(does not exist in the referenced table|aborted).*
+
+endloop
+
+query I
+SELECT count(*) FROM db.c WHERE pid NOT IN (SELECT id FROM db.p);
+----
+0
+
+query I
+SELECT count(*) FROM db.p WHERE id = 50;
+----
+1
+
+statement ok
+INSERT INTO db.p VALUES (101);
+
+# a parent delete that commits while the checkpoint runs, then the commit of its child
+concurrentloop threadid 0 3
+
+onlyif threadid=0
+statement ok
+CHECKPOINT db;
+
+onlyif threadid=1
+sleep 200 millisecond
+
+onlyif threadid=1
+statement ok
+BEGIN;
+
+onlyif threadid=1
+statement ok
+INSERT INTO db.c VALUES (1);
+
+onlyif threadid=1
+sleep 800 millisecond
+
+onlyif threadid=1
+statement error
+COMMIT;
+----
+<REGEX>:.*Failed to commit: Violates foreign key constraint because key "id: 1" does not exist in the referenced table.*
+
+onlyif threadid=2
+sleep 500 millisecond
+
+onlyif threadid=2
+statement ok
+DELETE FROM db.p WHERE id = 1;
+
+endloop
+
+statement ok
+INSERT INTO db.p VALUES (102);
+
+# a child that commits while the checkpoint runs, then the commit of the parent delete
+concurrentloop threadid 0 3
+
+onlyif threadid=0
+statement ok
+CHECKPOINT db;
+
+onlyif threadid=1
+sleep 200 millisecond
+
+onlyif threadid=1
+statement ok
+BEGIN;
+
+onlyif threadid=1
+statement ok
+DELETE FROM db.p WHERE id = 2;
+
+onlyif threadid=1
+sleep 800 millisecond
+
+onlyif threadid=1
+statement error
+COMMIT;
+----
+<REGEX>:.*Failed to commit: Violates foreign key constraint because key "pid: 2" is still referenced.*
+
+onlyif threadid=2
+sleep 500 millisecond
+
+onlyif threadid=2
+statement ok
+INSERT INTO db.c VALUES (2);
+
+endloop
+
+statement ok
+INSERT INTO db.p VALUES (103);
+
+# a child that is deleted while the checkpoint runs no longer references the parent
+concurrentloop threadid 0 3
+
+onlyif threadid=0
+statement ok
+CHECKPOINT db;
+
+onlyif threadid=1
+sleep 200 millisecond
+
+onlyif threadid=1
+statement ok
+BEGIN;
+
+onlyif threadid=1
+statement ok
+DELETE FROM db.p WHERE id = 7;
+
+onlyif threadid=1
+sleep 800 millisecond
+
+onlyif threadid=1
+statement ok
+COMMIT;
+
+onlyif threadid=2
+sleep 400 millisecond
+
+onlyif threadid=2
+statement ok
+INSERT INTO db.c VALUES (7);
+
+onlyif threadid=2
+sleep 200 millisecond
+
+onlyif threadid=2
+statement ok
+DELETE FROM db.c WHERE pid = 7;
+
+endloop
+
+statement ok
+SET GLOBAL debug_checkpoint_sleep_ms = 0;
+
+statement ok con_old
+COMMIT;
+
+query I
+SELECT count(*) FROM db.c WHERE pid NOT IN (SELECT id FROM db.p);
+----
+0
+
+query I
+SELECT pid FROM db.c ORDER BY pid;
+----
+2
+
+statement ok
+CHECKPOINT db;
+
+statement error
+DELETE FROM db.p WHERE id = 2;
+----
+<REGEX>:.*key "pid: 2" is still referenced.*

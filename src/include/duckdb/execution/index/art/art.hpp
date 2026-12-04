@@ -122,6 +122,10 @@ public:
 	//! Verify that data can be appended to the index without a constraint violation.
 	void VerifyAppend(DataChunk &chunk, IndexAppendInfo &info, optional_ptr<ConflictManager> manager) override
 	    DUCKDB_EXCLUDES(lock);
+	//! Calls the callback with the row ids of the key of each row of the chunk
+	void LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback) const override DUCKDB_EXCLUDES(lock);
+	//! Appends the row ids of every key of the ART
+	void GetAllRowIds(unsafe_vector<row_t> &row_ids) const override DUCKDB_EXCLUDES(lock);
 
 	//! Delete a chunk from the ART.
 	idx_t TryDelete(IndexLock &state, DataChunk &entries, Vector &row_identifiers,

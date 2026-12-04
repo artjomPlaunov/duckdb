@@ -1116,6 +1116,45 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 	throw ConstraintException(exception_msg);
 }
 
+void ART::LookupRowIds(DataChunk &chunk, const IndexRowIdsCallback &callback) const {
+	DataChunk expr_chunk;
+	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	ExecuteExpressions(chunk, expr_chunk);
+
+	ArenaAllocator arena_allocator(BufferAllocator::Get(db));
+	unsafe_vector<ARTKey> keys(expr_chunk.size());
+	GenerateKeys<>(arena_allocator, expr_chunk, keys);
+
+	IndexLock l(*this);
+	RowIdVectorOutput row_ids(NumericLimits<idx_t>::Maximum());
+	for (idx_t i = 0; i < chunk.size(); i++) {
+		if (keys[i].Empty()) {
+			continue;
+		}
+		row_ids.Reset();
+		if (SearchEqual(keys[i], row_ids) != ARTSearchResult::COMPLETED) {
+			throw InternalException("ART::LookupRowIds failed to scan all row ids of a key");
+		}
+		callback(i, row_ids.TakeRows());
+	}
+}
+
+void ART::GetAllRowIds(unsafe_vector<row_t> &row_ids) const {
+	IndexLock l(*this);
+	if (!root_ptr.HasMetadata()) {
+		return;
+	}
+	Iterator it(*this);
+	it.FindMinimum(root_ptr);
+	const auto empty_key = ARTKey();
+	RowIdVectorOutput output(NumericLimits<idx_t>::Maximum());
+	if (it.Scan(empty_key, output, false) != ARTScanProgress::COMPLETED) {
+		throw InternalException("ART::GetAllRowIds failed to scan all row ids");
+	}
+	auto scanned = output.TakeRows();
+	row_ids.insert(row_ids.end(), scanned.begin(), scanned.end());
+}
+
 string ART::GetConstraintViolationMessage(VerifyExistenceType verify_type, idx_t failed_index, DataChunk &input) const {
 	IndexLock l(*this);
 	auto key_name = GenerateErrorKeyName(input, failed_index);

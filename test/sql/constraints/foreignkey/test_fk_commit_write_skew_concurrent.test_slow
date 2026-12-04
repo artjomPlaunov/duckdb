@@ -1,0 +1,65 @@
+# name: test/sql/constraints/foreignkey/test_fk_commit_write_skew_concurrent.test_slow
+# description: Concurrent child inserts and parent deletes of the same keys never commit an orphan
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INTEGER REFERENCES p (id), writer INTEGER);
+
+statement ok
+INSERT INTO p SELECT range FROM range(4000);
+
+# even threads insert children of the parents that odd threads delete, with autocommit and in transactions
+concurrentloop threadid 0 8
+
+loop i 0 200
+
+statement maybe
+INSERT INTO c SELECT {i} * 4 + k, {threadid} FROM range(2) t(k) WHERE {threadid} % 2 = 0;
+----
+<REGEX>:.*(does not exist in the referenced table|Conflict).*
+
+statement maybe
+DELETE FROM p WHERE id BETWEEN {i} * 4 AND {i} * 4 + 1 AND {threadid} % 2 = 1;
+----
+<REGEX>:.*(is still referenced|Conflict|conflict).*
+
+statement ok
+BEGIN;
+
+statement maybe
+DELETE FROM p WHERE id = {i} * 4 + 2 AND {threadid} % 4 = 1;
+----
+<REGEX>:.*(is still referenced|Conflict|conflict).*
+
+statement maybe
+INSERT INTO c SELECT {i} * 4 + 2 + k, {threadid} FROM range(2) t(k) WHERE {threadid} % 2 = 0;
+----
+<REGEX>:.*(does not exist in the referenced table|Conflict|aborted).*
+
+statement maybe
+DELETE FROM p WHERE id = {i} * 4 + 3 AND {threadid} % 4 = 3;
+----
+<REGEX>:.*(is still referenced|Conflict|conflict|aborted).*
+
+statement maybe
+COMMIT;
+----
+<REGEX>:.*(Failed to commit|aborted).*
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p);
+----
+0
+
+statement ok
+DELETE FROM c;
+
+statement ok
+DELETE FROM p;
