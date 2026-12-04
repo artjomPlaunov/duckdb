@@ -4,7 +4,10 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
+#include "duckdb/catalog/entry_lookup_info.hpp"
+#include "duckdb/catalog/similar_catalog_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/exception/catalog_exception.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
@@ -77,18 +80,39 @@ vector<StorageIndex> GetColumnIds(const vector<PhysicalIndex> &columns) {
 	return result;
 }
 
-//! The other table of the foreign key, as the live rows see it: committed or the transaction's own (nullptr if none)
-optional_ptr<DuckTableEntry> GetPartner(DuckTransaction &transaction, DuckTableEntry &entry,
-                                        const ForeignKeyInfo &foreign_key) {
-	// in the same schema; the newest version, as an ALTER committed after the snapshot moves the rows
+CatalogTransaction GetPartnerTransaction(DuckTransaction &transaction, DuckTableEntry &entry) {
+	// the newest version, as an ALTER committed after the snapshot moves the rows
 	CatalogTransaction catalog_transaction(entry.ParentCatalog().GetDatabase(), transaction.GetTransactionId(),
 	                                       VisibilityBound::AllCommitted());
 	catalog_transaction.transaction = &transaction;
-	auto partner = entry.ParentSchema().GetEntry(catalog_transaction, CatalogType::TABLE_ENTRY, foreign_key.table);
+	return catalog_transaction;
+}
+
+//! The other table of the foreign key, as the live rows see it: committed or the transaction's own (nullptr if none)
+optional_ptr<DuckTableEntry> TryGetPartner(DuckTransaction &transaction, DuckTableEntry &entry,
+                                           const ForeignKeyInfo &foreign_key) {
+	auto partner = entry.ParentSchema().GetEntry(GetPartnerTransaction(transaction, entry), CatalogType::TABLE_ENTRY,
+	                                             foreign_key.table);
 	if (!partner || partner->type != CatalogType::TABLE_ENTRY) {
 		return nullptr;
 	}
 	return partner->Cast<DuckTableEntry>();
+}
+
+//! The error of a partner that is not found (e.g. renamed), as the catalog lookup reports it
+[[noreturn]] void ThrowMissingPartner(DuckTransaction &transaction, DuckTableEntry &entry,
+                                      const ForeignKeyInfo &foreign_key) {
+	EntryLookupInfo lookup_info(CatalogType::TABLE_ENTRY, QualifiedName(foreign_key.table));
+	auto similar = entry.ParentSchema().GetSimilarEntry(GetPartnerTransaction(transaction, entry), lookup_info);
+	throw CatalogException::MissingEntry(lookup_info, similar.Found() ? similar.name.GetIdentifierName() : "");
+}
+
+DuckTableEntry &GetPartner(DuckTransaction &transaction, DuckTableEntry &entry, const ForeignKeyInfo &foreign_key) {
+	auto partner = TryGetPartner(transaction, entry, foreign_key);
+	if (!partner) {
+		ThrowMissingPartner(transaction, entry, foreign_key);
+	}
+	return *partner;
 }
 
 //! The index that serves the foreign key on the given side; throws if there is none
@@ -375,10 +399,7 @@ RemovedKeyCheck CreateRemovedKeyCheck(ClientContext &context, DuckTransaction &t
                                       const vector<PhysicalIndex> &key_columns) {
 	RemovedKeyCheck check(context, transaction, parent, key_columns);
 	for (auto &foreign_key : GetForeignKeys(parent, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE)) {
-		auto child = GetPartner(transaction, parent, foreign_key.get());
-		if (child) {
-			check.AddPartner(*child, foreign_key.get());
-		}
+		check.AddPartner(GetPartner(transaction, parent, foreign_key.get()), foreign_key.get());
 	}
 	return check;
 }
@@ -476,27 +497,68 @@ void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, DuckTransaction 
 	if (!parent) {
 		return;
 	}
-	for (auto &foreign_key : GetForeignKeys(*parent, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE)) {
-		auto child = GetPartner(transaction, *parent, foreign_key.get());
-		if (!child) {
-			continue;
+	struct DeletedRows {
+		shared_ptr<IndexEntry> delete_index;
+		unsafe_vector<row_t> row_ids;
+		bool loaded = false;
+		vector<reference<const ForeignKeyInfo>> foreign_keys;
+		vector<reference<DuckTableEntry>> children;
+	};
+	// the referenced key is unique: its delete index holds every committed row that the transaction deleted
+	vector<DeletedRows> groups;
+	auto get_group = [&](const shared_ptr<IndexEntry> &delete_index) -> DeletedRows & {
+		for (auto &group : groups) {
+			if (group.delete_index == delete_index) {
+				return group;
+			}
 		}
-		// the referenced key is unique: its delete index holds every committed row that the transaction deleted
+		groups.emplace_back();
+		groups.back().delete_index = delete_index;
+		return groups.back();
+	};
+	auto load_rows = [](DeletedRows &group) -> unsafe_vector<row_t> & {
+		if (!group.loaded) {
+			group.delete_index->GetAllRowIds(group.row_ids);
+			std::sort(group.row_ids.begin(), group.row_ids.end());
+			group.loaded = true;
+		}
+		return group.row_ids;
+	};
+	for (auto &foreign_key : GetForeignKeys(*parent, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE)) {
 		auto parent_index = GetForeignKeyIndex(parent->GetStorage().GetDataTableInfo()->GetIndexes(), foreign_key,
 		                                       ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE);
 		auto delete_index = storage.GetDeleteIndexes().FindEntry(*parent_index);
 		if (!delete_index) {
 			continue;
 		}
-		unsafe_vector<row_t> row_ids;
-		delete_index->GetAllRowIds(row_ids);
-		if (row_ids.empty() || !filter(*child, foreign_key.get())) {
+		auto &group = get_group(delete_index);
+		auto child = TryGetPartner(transaction, *parent, foreign_key.get());
+		if (!child) {
+			// a removed key could be referenced by the partner that is not found
+			if (!load_rows(group).empty()) {
+				ThrowMissingPartner(transaction, *parent, foreign_key.get());
+			}
 			continue;
 		}
-		std::sort(row_ids.begin(), row_ids.end());
+		if (filter(*child, foreign_key.get())) {
+			group.foreign_keys.push_back(foreign_key);
+			group.children.push_back(*child);
+		}
+	}
+	for (auto &group : groups) {
+		if (group.foreign_keys.empty()) {
+			continue;
+		}
+		auto &row_ids = load_rows(group);
+		if (row_ids.empty()) {
+			continue;
+		}
 		RemovedKeyCheck check(context, transaction, *parent,
-		                      GetKeyColumns({foreign_key}, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE));
-		check.AddPartner(*child, foreign_key.get());
+		                      GetKeyColumns(group.foreign_keys, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE));
+		for (idx_t i = 0; i < group.foreign_keys.size(); i++) {
+			check.AddPartner(group.children[i], group.foreign_keys[i]);
+		}
+		// the first violation by row id is kept
 		for (idx_t offset = 0; offset < row_ids.size(); offset += STANDARD_VECTOR_SIZE) {
 			auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, row_ids.size() - offset);
 			Vector fetch_ids(LogicalType::ROW_TYPE, data_ptr_cast(row_ids.data() + offset), count);
@@ -509,10 +571,7 @@ void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, DuckTransaction 
 bool ForeignKeyCheck::HasMissingParentKeys(ClientContext &context, DuckTableEntry &child,
                                            const ForeignKeyInfo &foreign_key, DataChunk &chunk) {
 	auto &transaction = DuckTransaction::Get(context, child.ParentCatalog());
-	auto parent = GetPartner(transaction, child, foreign_key);
-	if (!parent) {
-		return false;
-	}
+	auto &parent = GetPartner(transaction, child, foreign_key);
 	DataChunk keys;
 	MapKeyColumns(chunk, foreign_key.fk_keys, foreign_key.pk_keys, parent->GetStorage().GetTypes(), keys);
 	return FindMissingKey(transaction, *parent, foreign_key, keys).IsValid();
@@ -537,9 +596,9 @@ void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &tra
 	auto key_columns = GetKeyColumns(foreign_keys, ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE);
 	vector<Partner> partners;
 	for (auto &foreign_key : foreign_keys) {
-		auto parent = GetPartner(transaction, *entry, foreign_key.get());
-		if (parent && (!filter || filter(*parent, foreign_key.get()))) {
-			partners.push_back(Partner {foreign_key, *parent, parent->GetStorage().GetTypes(),
+		auto &parent = GetPartner(transaction, *entry, foreign_key.get());
+		if (!filter || filter(parent, foreign_key.get())) {
+			partners.push_back(Partner {foreign_key, parent, parent.GetStorage().GetTypes(),
 			                            GetKeyPositions(foreign_key.get().fk_keys, key_columns)});
 		}
 	}

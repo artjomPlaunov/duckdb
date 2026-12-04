@@ -1,0 +1,105 @@
+# name: test/sql/constraints/foreignkey/test_fk_renamed_partner.test
+# description: Removing a referenced key fails when the referencing table was renamed
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INTEGER REFERENCES p(id));
+
+statement ok
+INSERT INTO p SELECT range FROM range(5000);
+
+statement ok
+INSERT INTO c VALUES (1);
+
+statement ok
+ALTER TABLE c RENAME TO c2;
+
+statement error
+DELETE FROM p WHERE id = 1
+----
+<REGEX>:Catalog Error: Table with name c does not exist!.*Did you mean "c2"\?.*
+
+statement error
+DELETE FROM p
+----
+<REGEX>:Catalog Error: Table with name c does not exist.*
+
+statement error
+UPDATE p SET id = id + 10000 WHERE id = 1
+----
+<REGEX>:Catalog Error: Table with name c does not exist.*
+
+# no key is removed
+statement ok
+INSERT INTO p VALUES (10000);
+
+statement ok
+DELETE FROM p WHERE id < 0;
+
+statement error
+INSERT INTO c2 VALUES (20000)
+----
+<REGEX>:Constraint Error: Violates foreign key constraint.*
+
+query II
+SELECT count(*), max(id) FROM p
+----
+5001	10000
+
+query I
+SELECT pid FROM c2
+----
+1
+
+# the rename commits after the delete statement
+statement ok
+CREATE TABLE p2 (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE d (pid INTEGER REFERENCES p2(id));
+
+statement ok
+INSERT INTO p2 VALUES (1), (2);
+
+statement ok
+INSERT INTO d VALUES (1);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM p2 WHERE id = 2
+
+statement ok con2
+ALTER TABLE d RENAME TO d2
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Table with name d does not exist.*
+
+query I
+SELECT id FROM p2 ORDER BY id
+----
+1
+2
+
+# a transaction that removes no key commits
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO p2 VALUES (3)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT id FROM p2 ORDER BY id
+----
+1
+2
+3
