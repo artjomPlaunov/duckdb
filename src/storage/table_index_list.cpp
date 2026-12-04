@@ -286,6 +286,7 @@ void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> dele
 			if (!entry->IsUnique() || entry->IsDeferred() || entry->GetIndexType() != ART::TYPE_NAME) {
 				continue;
 			}
+			// an index created during the statement's scan can need columns it did not read
 			if (available_columns) {
 				auto index_columns = entry->GetStorageInfo().column_set;
 				auto is_available = [&](column_t column) {

@@ -179,6 +179,7 @@ void MarkLiveKeys(DuckTransaction &transaction, DuckTableEntry &table, const For
 			}
 		}
 	} else {
+		// under the index lock: a key can have many row ids, and its scan stops at the first live one
 		index->LookupRowIds(keys, [&](idx_t i, row_t row_id) {
 			if (!found[i]) {
 				found[i] = IsLive(transaction, data_table, row_id);
