@@ -93,6 +93,8 @@ public:
 
 	//! Whether or not the storage was dropped
 	atomic<bool> is_dropped {false};
+	//! Whether a statement appended a child key without a parent, checked in row order at the end of the statement
+	atomic<bool> missing_parent_keys {false};
 	//! Whether an ALTER of a connection sharing the transaction replaced the storage by the one of the new table
 	atomic<bool> replaced_by_alter {false};
 
@@ -277,6 +279,8 @@ public:
 	bool CanFetch(DataTable &table, const row_t row_id);
 	TableIndexList &GetIndexes(Context &context, DataTable &table);
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table);
+	//! Marks that a statement appended a child key without a parent to the table
+	void MarkMissingParentKeys(Context &context, DataTable &table);
 	//! The storages of the tables the transaction changed
 	vector<shared_ptr<LocalTableStorage>> GetStorages() const;
 

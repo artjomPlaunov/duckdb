@@ -167,12 +167,12 @@ idx_t SelectKeys(const vector<bool> &found, bool value, SelectionVector &sel) {
 	return count;
 }
 
-//! Throws if a non-NULL child key (in the layout of the parent table) has no live parent row
-void VerifyChildKeys(DuckTransaction &transaction, DuckTableEntry &parent, const ForeignKeyInfo &foreign_key,
-                     DataChunk &keys) {
+//! The first non-NULL child key (in the layout of the parent table) that has no live parent row
+optional_idx FindMissingKey(DuckTransaction &transaction, DuckTableEntry &parent, const ForeignKeyInfo &foreign_key,
+                            DataChunk &keys) {
 	auto count = keys.size();
 	if (count == 0) {
-		return;
+		return optional_idx();
 	}
 	// NULL keys reference nothing
 	vector<bool> found(count, false);
@@ -185,11 +185,21 @@ void VerifyChildKeys(DuckTransaction &transaction, DuckTableEntry &parent, const
 	MarkLiveKeys(transaction, parent, foreign_key, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE, keys, found);
 	for (idx_t i = 0; i < count; i++) {
 		if (!found[i]) {
-			auto parent_index = GetForeignKeyIndex(parent.GetStorage().GetDataTableInfo()->GetIndexes(), foreign_key,
-			                                       ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE);
-			throw ConstraintException(
-			    parent_index->GetConstraintViolationMessage(VerifyExistenceType::APPEND_FK, i, keys));
+			return i;
 		}
+	}
+	return optional_idx();
+}
+
+//! Throws if a non-NULL child key (in the layout of the parent table) has no live parent row
+void VerifyChildKeys(DuckTransaction &transaction, DuckTableEntry &parent, const ForeignKeyInfo &foreign_key,
+                     DataChunk &keys) {
+	auto missing = FindMissingKey(transaction, parent, foreign_key, keys);
+	if (missing.IsValid()) {
+		auto parent_index = GetForeignKeyIndex(parent.GetStorage().GetDataTableInfo()->GetIndexes(), foreign_key,
+		                                       ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE);
+		throw ConstraintException(
+		    parent_index->GetConstraintViolationMessage(VerifyExistenceType::APPEND_FK, missing.GetIndex(), keys));
 	}
 }
 
@@ -347,7 +357,6 @@ void StatementDeletedRows::AddCommittedRows(Vector &row_ids, idx_t count) {
 	rows.InitializeEmpty(committed_rows.Types());
 	rows.data[0].Reference(row_ids);
 	rows.CheckCardinality(count);
-	lock_guard<mutex> guard(lock);
 	committed_rows.Append(rows);
 }
 
@@ -358,7 +367,6 @@ void StatementDeletedRows::AddLocalRows(ClientContext &context, DataTable &data_
 	keys.Initialize(Allocator::Get(context), local_rows.Types(), count);
 	ColumnFetchState fetch_state(context);
 	LocalStorage::Get(context, data_table.db).FetchChunk(data_table, row_ids, count, column_ids, keys, fetch_state);
-	lock_guard<mutex> guard(lock);
 	local_rows.Append(keys);
 }
 
@@ -367,7 +375,6 @@ void StatementDeletedRows::Combine(StatementDeletedRows &other) {
 		return;
 	}
 	lock_guard<mutex> guard(lock);
-	lock_guard<mutex> other_guard(other.lock);
 	committed_rows.Combine(other.committed_rows);
 	local_rows.Combine(other.local_rows);
 }
@@ -419,7 +426,7 @@ void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, DuckTransaction 
 		}
 		unsafe_vector<row_t> row_ids;
 		delete_index->GetAllRowIds(row_ids);
-		if (row_ids.empty() || !filter(*child)) {
+		if (row_ids.empty() || !filter(*child, foreign_key.get())) {
 			continue;
 		}
 		std::sort(row_ids.begin(), row_ids.end());
@@ -433,6 +440,18 @@ void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, DuckTransaction 
 		}
 		check.ThrowIfViolated();
 	}
+}
+
+bool ForeignKeyCheck::HasMissingParentKeys(ClientContext &context, DuckTableEntry &child,
+                                           const ForeignKeyInfo &foreign_key, DataChunk &chunk) {
+	auto &transaction = DuckTransaction::Get(context, child.ParentCatalog());
+	auto parent = GetPartner(transaction, child, foreign_key);
+	if (!parent) {
+		return false;
+	}
+	DataChunk keys;
+	MapKeyColumns(chunk, foreign_key.fk_keys, foreign_key.pk_keys, parent->GetStorage().GetTypes(), keys);
+	return FindMissingKey(transaction, *parent, foreign_key, keys).IsValid();
 }
 
 void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
@@ -455,7 +474,7 @@ void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &tra
 	vector<Partner> partners;
 	for (auto &foreign_key : foreign_keys) {
 		auto parent = GetPartner(transaction, *entry, foreign_key.get());
-		if (parent && (!filter || filter(*parent))) {
+		if (parent && (!filter || filter(*parent, foreign_key.get()))) {
 			partners.push_back(Partner {foreign_key, *parent, parent->GetStorage().GetTypes(),
 			                            GetKeyPositions(foreign_key.get().fk_keys, key_columns)});
 		}

@@ -669,6 +669,10 @@ void LocalStorage::FinalizeAppend(LocalAppendState &state) {
 	state.append_lock.reset();
 }
 
+void LocalStorage::MarkMissingParentKeys(Context &context, DataTable &table) {
+	table_manager.GetOrCreateStorage(context, table)->missing_parent_keys = true;
+}
+
 void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry &table_entry,
                               OptimisticWriteCollection &collection, AppendConstraintMode constraint_mode) {
 	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);

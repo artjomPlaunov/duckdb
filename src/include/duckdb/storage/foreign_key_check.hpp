@@ -19,6 +19,7 @@ class ClientContext;
 class DataTable;
 class DuckTableEntry;
 class DuckTransaction;
+struct ForeignKeyInfo;
 
 //! The referenced rows a statement deleted: committed ones by row id, local ones by key (they are unreadable after)
 class StatementDeletedRows {
@@ -28,11 +29,11 @@ public:
 	//! Whether a foreign key references the table (else no deleted row is kept)
 	static bool IsReferenced(DuckTableEntry &table);
 
-	//! Adds the row ids of committed rows
+	//! Adds the row ids of committed rows (one thread at a time)
 	void AddCommittedRows(Vector &row_ids, idx_t count);
 	//! Adds the keys of local rows that are about to be deleted
 	void AddLocalRows(ClientContext &context, DataTable &table, Vector &row_ids, idx_t count);
-	//! Moves the rows of another statement part (a MERGE INTO action) into this one
+	//! Moves the rows of a thread or a MERGE INTO action into this one; concurrent callers are serialized
 	void Combine(StatementDeletedRows &other);
 
 private:
@@ -52,13 +53,16 @@ private:
 class ForeignKeyCheck {
 public:
 	//! Called before the foreign key with a partner table is checked: whether to check it
-	using PartnerFilter = std::function<bool(DuckTableEntry &partner)>;
+	using PartnerFilter = std::function<bool(DuckTableEntry &partner, const ForeignKeyInfo &foreign_key)>;
 
 	//! Throws if a live child row references a key of the deleted rows that no live row holds again
 	static void VerifyRemovedKeys(ClientContext &context, StatementDeletedRows &deleted_rows);
 	//! The same for the committed rows that the transaction deleted from the table of the storage
 	static void VerifyRemovedKeys(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
 	                              const PartnerFilter &filter);
+	//! Whether a non-NULL key of the chunk (in the layout of the child table) has no live parent
+	static bool HasMissingParentKeys(ClientContext &context, DuckTableEntry &child, const ForeignKeyInfo &foreign_key,
+	                                 DataChunk &chunk);
 	//! Throws if a non-NULL child key of the live local rows in the ranges (all rows if none) has no live parent
 	static void VerifyNewRows(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
 	                          optional_ptr<const LocalRowRanges> ranges, const PartnerFilter &filter = nullptr);

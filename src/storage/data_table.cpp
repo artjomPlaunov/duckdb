@@ -981,9 +981,18 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		}
 		case ConstraintType::FOREIGN_KEY: {
 			auto &bound_foreign_key = constraint->Cast<BoundForeignKeyConstraint>();
-			// at the end of the statement, the new rows are checked by VerifyStatementConstraints
-			if (bound_foreign_key.info.IsAppendConstraint() && constraint_mode == AppendConstraintMode::PER_CHUNK) {
+			auto &info = bound_foreign_key.info;
+			if (!info.IsAppendConstraint()) {
+				break;
+			}
+			if (constraint_mode == AppendConstraintMode::PER_CHUNK) {
 				VerifyAppendForeignKeyConstraint(storage, bound_foreign_key, context, chunk);
+				break;
+			}
+			// the statement changes no other table: its parents are final; a miss is reported in row order at the end
+			if (info.type != ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE &&
+			    ForeignKeyCheck::HasMissingParentKeys(context, table.Cast<DuckTableEntry>(), info, chunk)) {
+				LocalStorage::Get(context, db).MarkMissingParentKeys(context.GetContext(), *this);
 			}
 			break;
 		}
@@ -1195,10 +1204,12 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, optional_ptr<
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto storage = transaction.GetLocalStorage().GetStorage(*this);
 	LocalRowRanges new_rows;
+	bool missing_parent_keys = false;
 	ErrorData unique_error;
 	if (storage) {
 		auto append_key = storage->LockAppend();
 		new_rows = storage->TakeUnindexedRows(*append_key);
+		missing_parent_keys = storage->missing_parent_keys.exchange(false);
 		// the unique check fills the local unique indexes first: both foreign key sides read the own rows there
 		unique_error = VerifyStatementUniqueKeys(context, *storage, new_rows);
 	}
@@ -1210,7 +1221,11 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, optional_ptr<
 		unique_error.Throw();
 	}
 	if (storage && !new_rows.empty()) {
-		ForeignKeyCheck::VerifyNewRows(context, transaction, *storage, new_rows);
+		// the appends checked the keys of other parent tables, and found every parent unless missing_parent_keys
+		ForeignKeyCheck::VerifyNewRows(
+		    context, transaction, *storage, new_rows, [&](DuckTableEntry &, const ForeignKeyInfo &foreign_key) {
+			    return missing_parent_keys || foreign_key.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE;
+		    });
 	}
 }
 

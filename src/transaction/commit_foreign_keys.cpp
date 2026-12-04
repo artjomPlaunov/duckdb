@@ -28,21 +28,23 @@ void CommitForeignKeyCheck::Verify(ClientContext &context, DuckTransaction &tran
 		auto has_live_rows = storage->GetCollection().GetTotalRows() > storage->deleted_rows;
 		// WAL replay appends duplicates: the rows were checked when they were committed
 		if (has_live_rows && storage->index_append_mode != IndexAppendMode::INSERT_DUPLICATES) {
-			ForeignKeyCheck::VerifyNewRows(context, transaction, *storage, nullptr, [&](DuckTableEntry &parent) {
-				if (!parent.GetStorage().GetDataTableInfo()->KeysRemovedSince(transaction.start_time)) {
-					return false;
-				}
-				log_check(*entry, "Foreign key commit check of referencing rows");
-				return true;
-			});
+			ForeignKeyCheck::VerifyNewRows(
+			    context, transaction, *storage, nullptr, [&](DuckTableEntry &parent, const ForeignKeyInfo &) {
+				    if (!parent.GetStorage().GetDataTableInfo()->KeysRemovedSince(transaction.start_time)) {
+					    return false;
+				    }
+				    log_check(*entry, "Foreign key commit check of referencing rows");
+				    return true;
+			    });
 		}
-		ForeignKeyCheck::VerifyRemovedKeys(context, transaction, *storage, [&](DuckTableEntry &child) {
-			if (!child.GetStorage().GetDataTableInfo()->AppendedSince(transaction.start_time)) {
-				return false;
-			}
-			log_check(*entry, "Foreign key commit check of removed keys");
-			return true;
-		});
+		ForeignKeyCheck::VerifyRemovedKeys(
+		    context, transaction, *storage, [&](DuckTableEntry &child, const ForeignKeyInfo &) {
+			    if (!child.GetStorage().GetDataTableInfo()->AppendedSince(transaction.start_time)) {
+				    return false;
+			    }
+			    log_check(*entry, "Foreign key commit check of removed keys");
+			    return true;
+		    });
 	}
 }
 
