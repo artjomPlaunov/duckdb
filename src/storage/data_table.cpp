@@ -1288,11 +1288,11 @@ ErrorData DataTable::AppendStatementRowsToLocalIndexes(ClientContext &context, i
 			if (Exception::InvalidatesDatabase(error.Type())) {
 				error.Throw();
 			}
-			// the failing chunk was not appended; keep filling so that the foreign key checks see every row
+			// the failing chunk was not appended: the foreign key checks still need every key of the statement
 			first_error = std::move(error);
 			error_row = row_ids.Values<row_t>()[0].GetValue();
 		}
-		auto error = index_list.Append(storage->GetDeleteIndexes(), rows, row_ids, IndexAppendMode::INSERT_DUPLICATES,
+		auto error = index_list.Append(storage->GetDeleteIndexes(), rows, row_ids, IndexAppendMode::IGNORE_DUPLICATES,
 		                               optional_idx());
 		if (error.HasError()) {
 			error.Throw();
