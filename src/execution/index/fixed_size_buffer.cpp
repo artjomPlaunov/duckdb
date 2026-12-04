@@ -17,16 +17,23 @@ namespace duckdb {
 constexpr idx_t FixedSizeBuffer::BASE[];
 constexpr uint8_t FixedSizeBuffer::SHIFT[];
 
-FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, idx_t segment_count, idx_t allocation_size)
+FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, idx_t segment_count, idx_t allocation_size,
+                                 FixedSizeBufferPin pin)
     : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
       dirty(false), vacuum(false), loaded(false), block_pointer(), block_handle(nullptr) {
+	if (pin == FixedSizeBufferPin::RELEASABLE) {
+		// Without a registry, e.g., with a custom buffer manager, the pin stays permanent.
+		idle_pin_registry = block_manager.buffer_manager.GetIdlePinRegistry();
+	}
 }
 
-FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_tag)
-    : FixedSizeBuffer(block_manager, 0, 0) {
+FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_tag, FixedSizeBufferPin pin)
+    : FixedSizeBuffer(block_manager, 0, 0, pin) {
 	auto &buffer_manager = block_manager.buffer_manager;
+	// The block cannot be destroyed, so when the buffer manager evicts it, it goes to the temporary directory.
 	buffer_handle = buffer_manager.Allocate(memory_tag, &block_manager, false);
 	block_handle = buffer_handle.GetBlockHandle();
+	loaded = true;
 
 	// Zero-initialize the buffer as it might get serialized to storage.
 	auto block_size = block_manager.GetBlockSize();
@@ -34,18 +41,19 @@ FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_t
 }
 
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
-                                 shared_ptr<BlockHandle> block_handle_p)
-    : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
-      dirty(false), vacuum(false), loaded(false), block_pointer(), block_handle(std::move(block_handle_p)) {
+                                 shared_ptr<BlockHandle> block_handle_p, FixedSizeBufferPin pin)
+    : FixedSizeBuffer(block_manager, segment_count, allocation_size, pin) {
+	block_handle = std::move(block_handle_p);
 	D_ASSERT(block_handle);
 	buffer_handle = block_manager.buffer_manager.Pin(block_handle);
 	D_ASSERT(buffer_handle.IsValid());
+	loaded = true;
 }
 
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
-                                 const BlockPointer &block_pointer)
-    : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
-      dirty(false), vacuum(false), loaded(false), block_pointer(block_pointer) {
+                                 const BlockPointer &block_pointer_p, FixedSizeBufferPin pin)
+    : FixedSizeBuffer(block_manager, segment_count, allocation_size, pin) {
+	block_pointer = block_pointer_p;
 	D_ASSERT(block_pointer.IsValid());
 	block_handle = block_manager.RegisterBlock(block_pointer.block_id, MemoryTag::BASE_TABLE);
 	D_ASSERT(block_handle->BlockId() < MAXIMUM_BLOCK);
@@ -55,7 +63,7 @@ FixedSizeBuffer::~FixedSizeBuffer() {
 	lock_guard<mutex> l(lock);
 	D_ASSERT(readers == 0);
 
-	if (InMemory()) {
+	if (IsPinned()) {
 		// we can have multiple readers on a pinned block, and unpinning the buffer handle
 		// decrements the reader count on the underlying block handle (Destroy() unpins)
 		buffer_handle.Destroy();
@@ -68,6 +76,43 @@ FixedSizeBuffer::~FixedSizeBuffer() {
 		} catch (...) { // NOLINT
 		}
 	}
+}
+
+data_ptr_t FixedSizeBuffer::GetDeprecated(const bool dirty_p) {
+	lock_guard<mutex> l(lock);
+	if (idle_pin_registry) {
+		throw InternalException("FixedSizeAllocator::Get requires buffers with a permanent pin, use segment handles");
+	}
+	if (!IsPinned()) {
+		Pin();
+	}
+	if (dirty_p) {
+		dirty = dirty_p;
+	}
+	return buffer_handle.GetDataMutable();
+}
+
+void FixedSizeBuffer::Pin() {
+	D_ASSERT(!IsPinned());
+	if (!loaded) {
+		LoadFromDisk();
+		return;
+	}
+	// The buffer released its pin: pin the transient block again, reading it back, if it was evicted.
+	buffer_handle = block_manager.buffer_manager.Pin(block_handle);
+	D_ASSERT(buffer_handle.IsValid());
+}
+
+void FixedSizeBuffer::ReleaseIdlePin() {
+	if (!idle_pin_registry || readers != 0 || !IsPinned()) {
+		return;
+	}
+	// Without a temporary directory the block could never be evicted, and it would block its eviction queue.
+	if (!block_manager.buffer_manager.HasTemporaryDirectory()) {
+		return;
+	}
+	D_ASSERT(loaded);
+	buffer_handle.Destroy();
 }
 
 void FixedSizeBuffer::DisownBlock() {
@@ -96,17 +141,26 @@ shared_ptr<FixedSizeBuffer> FixedSizeBuffer::Persist(PartialBlockManager &partia
 	D_ASSERT(segment_count != 0);
 	D_ASSERT(&partial_block_manager.GetBlockManager() == &block_manager);
 
-	// We cannot persist a buffer which is not in memory.
-	if (!InMemory()) {
+	// We cannot persist a buffer which is not loaded.
+	if (!IsLoaded()) {
 		throw InternalException("invalid or missing buffer in FixedSizeAllocator");
 	}
 
+	// The write allocates, which can release the buffer's own pin: keep the block pinned for the whole write.
+	shared_ptr<BlockHandle> transient_block;
+	{
+		lock_guard<mutex> l(lock);
+		transient_block = block_handle;
+	}
+	auto pinned_block = block_manager.buffer_manager.Pin(transient_block);
+
 	const auto new_allocation_size = GetNewAllocationSize(available_segments, segment_size, bitmask_offset);
-	auto result = make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, new_allocation_size);
+	const auto pin = idle_pin_registry ? FixedSizeBufferPin::RELEASABLE : FixedSizeBufferPin::PERMANENT;
+	auto result = make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, new_allocation_size, pin);
 	// Index::Checkpoint has no context, so the blocks are written with the database-wide one
 	auto &context = block_manager.buffer_manager.GetDatabase().GetContext();
 	auto new_block_pointer =
-	    partial_block_manager.Write(context, *result, buffer_handle, NumericCast<uint32_t>(new_allocation_size));
+	    partial_block_manager.Write(context, *result, pinned_block, NumericCast<uint32_t>(new_allocation_size));
 	if (!new_block_pointer) {
 		throw InternalException("failed to write FixedSizeBuffer to a partial block");
 	}
@@ -143,6 +197,7 @@ void FixedSizeBuffer::LoadFromDisk() {
 
 	buffer_handle = std::move(new_buffer_handle);
 	block_handle = std::move(new_block_handle);
+	loaded = true;
 }
 
 uint32_t FixedSizeBuffer::AllocateSegment(const idx_t bitmask_count, const idx_t available_segments) {
@@ -246,15 +301,11 @@ idx_t FixedSizeBuffer::GetNewAllocationSize(const idx_t available_segments, cons
 }
 
 SegmentHandle::SegmentHandle(FixedSizeBuffer &buffer_p, const idx_t offset) : buffer_ptr(buffer_p) {
+	// Pinning and counting the reader under the lock keeps the pin until this handle is gone.
 	lock_guard<mutex> l(buffer_ptr->lock);
-
-	if (!buffer_ptr->InMemory() && !buffer_ptr->loaded) {
-		buffer_ptr->LoadFromDisk();
+	if (!buffer_ptr->IsPinned()) {
+		buffer_ptr->Pin();
 	}
-	if (!buffer_ptr->InMemory() && buffer_ptr->loaded) {
-		buffer_ptr->block_manager.buffer_manager.Pin(buffer_ptr->block_handle);
-	}
-
 	ptr = buffer_ptr->buffer_handle.GetDataMutable() + offset;
 	buffer_ptr->readers++;
 }

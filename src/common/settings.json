@@ -541,6 +541,20 @@
         "is_debug": true
     },
     {
+        "name": "debug_index_buffer_release",
+        "description": "When ART index buffers release the pins on their memory, so that it can be evicted (NEVER or WHEN_IDLE).",
+        "type": "ENUM<IdlePinRelease>",
+        "scope": "global",
+        "default_value": "NEVER",
+        "is_debug": true,
+        "custom_implementation": [
+            "set"
+        ],
+        "on_callbacks": [
+            "set"
+        ]
+    },
+    {
         "name": "debug_initialize",
         "description": "How to initialize blocks in the storage layer when allocating (NO_INITIALIZE, DEBUG_ZERO_INITIALIZE or DEBUG_ONE_INITIALIZE).",
         "type": "ENUM<DebugInitialize>",

@@ -132,6 +132,7 @@
 #include "duckdb/execution/index/art/iterator.hpp"
 #include "duckdb/execution/index/art/node.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/execution/index/fixed_size_buffer.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_option.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_state.hpp"
@@ -246,6 +247,7 @@
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer/buffer_pool_reservation.hpp"
+#include "duckdb/storage/buffer/idle_pin_registry.hpp"
 #include "duckdb/storage/caching_mode.hpp"
 #include "duckdb/storage/compression/bitpacking.hpp"
 #include "duckdb/storage/external_file_cache/external_file_cache_block_state.hpp"
@@ -2979,6 +2981,24 @@ FilterPropagateResult EnumUtil::FromString<FilterPropagateResult>(const char *va
 	return static_cast<FilterPropagateResult>(StringUtil::StringToEnum(GetFilterPropagateResultValues(), 5, "FilterPropagateResult", value));
 }
 
+const StringUtil::EnumStringLiteral *GetFixedSizeBufferPinValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(FixedSizeBufferPin::PERMANENT), "PERMANENT" },
+		{ static_cast<uint32_t>(FixedSizeBufferPin::RELEASABLE), "RELEASABLE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<FixedSizeBufferPin>(FixedSizeBufferPin value) {
+	return StringUtil::EnumToString(GetFixedSizeBufferPinValues(), 2, "FixedSizeBufferPin", static_cast<uint32_t>(value));
+}
+
+template<>
+FixedSizeBufferPin EnumUtil::FromString<FixedSizeBufferPin>(const char *value) {
+	return static_cast<FixedSizeBufferPin>(StringUtil::StringToEnum(GetFixedSizeBufferPinValues(), 2, "FixedSizeBufferPin", value));
+}
+
 const StringUtil::EnumStringLiteral *GetForeignKeyTypeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE), "FK_TYPE_PRIMARY_KEY_TABLE" },
@@ -3434,6 +3454,24 @@ const char* EnumUtil::ToChars<IdentifierCaseMode>(IdentifierCaseMode value) {
 template<>
 IdentifierCaseMode EnumUtil::FromString<IdentifierCaseMode>(const char *value) {
 	return static_cast<IdentifierCaseMode>(StringUtil::StringToEnum(GetIdentifierCaseModeValues(), 3, "IdentifierCaseMode", value));
+}
+
+const StringUtil::EnumStringLiteral *GetIdlePinReleaseValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(IdlePinRelease::NEVER), "NEVER" },
+		{ static_cast<uint32_t>(IdlePinRelease::WHEN_IDLE), "WHEN_IDLE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<IdlePinRelease>(IdlePinRelease value) {
+	return StringUtil::EnumToString(GetIdlePinReleaseValues(), 2, "IdlePinRelease", static_cast<uint32_t>(value));
+}
+
+template<>
+IdlePinRelease EnumUtil::FromString<IdlePinRelease>(const char *value) {
+	return static_cast<IdlePinRelease>(StringUtil::StringToEnum(GetIdlePinReleaseValues(), 2, "IdlePinRelease", value));
 }
 
 const StringUtil::EnumStringLiteral *GetImplicitLateralSubqueriesValues() {

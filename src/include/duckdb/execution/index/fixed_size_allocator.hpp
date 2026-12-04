@@ -31,9 +31,11 @@ public:
 	static constexpr uint8_t VACUUM_THRESHOLD = 10;
 
 public:
-	//! Construct a new fixed-size allocator
+	//! Construct a new fixed-size allocator. With releasable buffer pins, segments are only reachable through
+	//! segment handles, and the buffer manager can evict the memory of buffers that no handle uses.
 	FixedSizeAllocator(const idx_t segment_size, BlockManager &block_manager,
-	                   MemoryTag memory_tag = MemoryTag::ART_INDEX);
+	                   MemoryTag memory_tag = MemoryTag::ART_INDEX,
+	                   FixedSizeBufferPin buffer_pin = FixedSizeBufferPin::PERMANENT);
 
 	//! Block manager of the database instance
 	BlockManager &block_manager;
@@ -54,6 +56,7 @@ public:
 	}
 
 	//! Returns a pointer of type T to a segment. If dirty is false, then T must be a const class.
+	//! Requires permanent buffer pins.
 	//! DEPRECATED, kept for out-of-tree indexes. Use segment handles.
 	template <class T>
 	inline unsafe_optional_ptr<T> Get(const IndexPointer ptr, const bool dirty = true) {
@@ -78,7 +81,7 @@ public:
 			return false;
 		}
 
-		return buffer_it->second->InMemory();
+		return buffer_it->second->IsLoaded();
 	}
 
 	//! Resets the allocator, e.g., during 'DELETE FROM table'
@@ -152,6 +155,8 @@ private:
 
 	//! Memory tag of memory that is allocated through the allocator
 	MemoryTag memory_tag;
+	//! How long the buffers of the allocator keep the pins on their memory
+	FixedSizeBufferPin buffer_pin;
 	//! Allocation size of one segment in a buffer
 	//! We only need this value to calculate bitmask_count, bitmask_offset, and
 	//! available_segments_per_buffer

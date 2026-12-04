@@ -402,6 +402,25 @@ void CustomUserAgentSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 }
 
 //===----------------------------------------------------------------------===//
+// Debug Index Buffer Release
+//===----------------------------------------------------------------------===//
+void DebugIndexBufferReleaseSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", DebugIndexBufferReleaseSetting::Name);
+	}
+	auto release = EnumUtil::FromString<IdlePinRelease>(StringValue::Get(input));
+	input = Value(EnumUtil::ToString(release));
+	if (!info.db) {
+		return;
+	}
+	// index buffers read it on every access, so the registry caches it
+	auto registry = BufferManager::GetBufferManager(*info.db).GetIdlePinRegistry();
+	if (registry) {
+		registry->SetRelease(release);
+	}
+}
+
+//===----------------------------------------------------------------------===//
 // Debug Verification Mode
 //===----------------------------------------------------------------------===//
 void DebugVerificationModeSetting::OnSet(SettingCallbackInfo &info, Value &input) {

@@ -97,6 +97,10 @@ BufferPool &StandardBufferManager::GetBufferPool() const {
 	return buffer_pool;
 }
 
+optional_ptr<IdlePinRegistry> StandardBufferManager::GetIdlePinRegistry() const {
+	return buffer_pool.GetIdlePinRegistry();
+}
+
 TemporaryMemoryManager &StandardBufferManager::GetTemporaryMemoryManager() {
 	return buffer_pool.GetTemporaryMemoryManager();
 }

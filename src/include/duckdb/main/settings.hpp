@@ -1028,6 +1028,20 @@ struct DebugForceWalFsyncFailureSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct DebugIndexBufferReleaseSetting {
+	using RETURN_TYPE = IdlePinRelease;
+	static constexpr const char *Name = "debug_index_buffer_release";
+	static constexpr const char *Description =
+	    "When ART index buffers release the pins on their memory, so that it can be evicted (NEVER or WHEN_IDLE).";
+	static constexpr const char *InputType = "VARCHAR";
+	static constexpr bool IsDebug = true;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "NEVER";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+	static void OnSet(SettingCallbackInfo &info, Value &input);
+};
+
 struct DebugInitializeSetting {
 	using RETURN_TYPE = DebugInitialize;
 	static constexpr const char *Name = "debug_initialize";

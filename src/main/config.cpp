@@ -138,6 +138,7 @@ static const ConfigurationOption internal_options[] = {
     DUCKDB_SETTING(ForceUpdateToDelAndInsertSetting),
     DUCKDB_SETTING_CALLBACK(ForceVariantShredding),
     DUCKDB_SETTING(DebugForceWalFsyncFailureSetting),
+    DUCKDB_SETTING_CALLBACK(DebugIndexBufferReleaseSetting),
     DUCKDB_SETTING_CALLBACK(DebugInitializeSetting),
     DUCKDB_SETTING(DebugLocalFileSystemDelayMsSetting),
     DUCKDB_SETTING_CALLBACK(DebugOrderVerificationSetting),

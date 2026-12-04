@@ -16,6 +16,7 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
+#include "duckdb/storage/buffer/idle_pin_registry.hpp"
 #include "duckdb/storage/buffer/temporary_file_information.hpp"
 
 namespace duckdb {
@@ -79,6 +80,10 @@ public:
 			throw InvalidInputException("Object cache has already been registered in buffer pool, cannot re-register!");
 		}
 		object_cache = object_cache_p;
+	}
+
+	IdlePinRegistry &GetIdlePinRegistry() {
+		return idle_pin_registry;
 	}
 
 protected:
@@ -197,6 +202,8 @@ protected:
 	BlockAllocator &block_allocator;
 	//! Per-database singleton object cache managed by buffer pool.
 	optional_ptr<ObjectCache> object_cache = nullptr;
+	//! Tells the owners of idle pins when to release them.
+	IdlePinRegistry idle_pin_registry;
 };
 
 } // namespace duckdb

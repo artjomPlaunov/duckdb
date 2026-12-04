@@ -286,6 +286,8 @@ enum class FileWriteMode : uint8_t;
 
 enum class FilterPropagateResult : uint8_t;
 
+enum class FixedSizeBufferPin : uint8_t;
+
 enum class ForeignKeyType : uint8_t;
 
 enum class FunctionCollationHandling : uint8_t;
@@ -323,6 +325,8 @@ enum class HTTPStatusCode : uint16_t;
 enum class HTTPTransportReusePolicy : uint8_t;
 
 enum class IdentifierCaseMode : uint8_t;
+
+enum class IdlePinRelease : uint8_t;
 
 enum class ImplicitLateralSubqueries : uint8_t;
 
@@ -1119,6 +1123,9 @@ template<>
 const char* EnumUtil::ToChars<FilterPropagateResult>(FilterPropagateResult value);
 
 template<>
+const char* EnumUtil::ToChars<FixedSizeBufferPin>(FixedSizeBufferPin value);
+
+template<>
 const char* EnumUtil::ToChars<ForeignKeyType>(ForeignKeyType value);
 
 template<>
@@ -1174,6 +1181,9 @@ const char* EnumUtil::ToChars<HTTPTransportReusePolicy>(HTTPTransportReusePolicy
 
 template<>
 const char* EnumUtil::ToChars<IdentifierCaseMode>(IdentifierCaseMode value);
+
+template<>
+const char* EnumUtil::ToChars<IdlePinRelease>(IdlePinRelease value);
 
 template<>
 const char* EnumUtil::ToChars<ImplicitLateralSubqueries>(ImplicitLateralSubqueries value);
@@ -2176,6 +2186,9 @@ template<>
 FilterPropagateResult EnumUtil::FromString<FilterPropagateResult>(const char *value);
 
 template<>
+FixedSizeBufferPin EnumUtil::FromString<FixedSizeBufferPin>(const char *value);
+
+template<>
 ForeignKeyType EnumUtil::FromString<ForeignKeyType>(const char *value);
 
 template<>
@@ -2231,6 +2244,9 @@ HTTPTransportReusePolicy EnumUtil::FromString<HTTPTransportReusePolicy>(const ch
 
 template<>
 IdentifierCaseMode EnumUtil::FromString<IdentifierCaseMode>(const char *value);
+
+template<>
+IdlePinRelease EnumUtil::FromString<IdlePinRelease>(const char *value);
 
 template<>
 ImplicitLateralSubqueries EnumUtil::FromString<ImplicitLateralSubqueries>(const char *value);

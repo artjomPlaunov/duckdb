@@ -383,6 +383,10 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 	} else {
 		buffer_manager = make_uniq<StandardBufferManager>(*this, config.options.temporary_directory);
 	}
+	auto idle_pin_registry = buffer_manager->GetIdlePinRegistry();
+	if (idle_pin_registry) {
+		idle_pin_registry->SetRelease(Settings::Get<DebugIndexBufferReleaseSetting>(config));
+	}
 
 	metrics_manager = make_uniq<MetricsManager>();
 

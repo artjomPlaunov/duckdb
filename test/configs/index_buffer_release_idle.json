@@ -1,0 +1,6 @@
+{
+  "description": "Run with debug_index_buffer_release='WHEN_IDLE': ART index buffers release their pin whenever no handle uses them.",
+  "on_init": "SET debug_index_buffer_release='WHEN_IDLE';",
+  "skip_compiled": "true",
+  "skip_tests": []
+}
