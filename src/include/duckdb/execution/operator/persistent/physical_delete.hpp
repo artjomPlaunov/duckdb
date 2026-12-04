@@ -48,8 +48,6 @@ public:
 	bool IsSource() const override {
 		return true;
 	}
-	//! The deleted rows that foreign keys reference (after the sink)
-	optional_ptr<StatementDeletedRows> GetReferencedRows() const;
 	bool ParallelSource() const override {
 		return return_chunk;
 	}
@@ -60,6 +58,8 @@ public:
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override;
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override;
 	SinkCombineResultType Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const override;
+	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
+	                          OperatorSinkFinalizeInput &input) const override;
 
 	bool IsSink() const override {
 		return true;

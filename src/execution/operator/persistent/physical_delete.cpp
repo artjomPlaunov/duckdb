@@ -315,11 +315,14 @@ unique_ptr<GlobalSourceState> PhysicalDelete::GetGlobalSourceState(ClientContext
 	return make_uniq<DeleteSourceState>(*this);
 }
 
-optional_ptr<StatementDeletedRows> PhysicalDelete::GetReferencedRows() const {
-	if (!sink_state) {
-		return nullptr;
+SinkFinalizeType PhysicalDelete::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
+                                          OperatorSinkFinalizeInput &input) const {
+	auto &g = input.global_state.Cast<DeleteGlobalState>();
+	if (merge_into && g.referenced_rows) {
+		// the merge into verifies the statement: it runs after the actions have finished
+		merge_into->AddDeletedRows(std::move(g.referenced_rows));
 	}
-	return sink_state->Cast<DeleteGlobalState>().referenced_rows.get();
+	return SinkFinalizeType::READY;
 }
 
 unique_ptr<LocalSourceState> PhysicalDelete::GetLocalSourceState(ExecutionContext &, GlobalSourceState &) const {

@@ -158,7 +158,8 @@ PhysicalOperator &DuckCatalog::PlanMergeInto(ClientContext &context, PhysicalPla
 	bool serialize_actions = append_count > 1;
 
 	return planner.Make<PhysicalMergeInto>(op.types, plan, std::move(actions), op.row_id_start, op.source_marker,
-	                                       parallel, op.return_chunk, serialize_actions);
+	                                       parallel, op.return_chunk, serialize_actions,
+	                                       op.table.Cast<DuckTableEntry>());
 }
 
 //===--------------------------------------------------------------------===//

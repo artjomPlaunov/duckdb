@@ -12,6 +12,8 @@
 #include "duckdb/common/enums/merge_action_type.hpp"
 
 namespace duckdb {
+class DuckTableEntry;
+class StatementDeletedRows;
 class MergeIntoLocalState;
 class PhysicalPlanGenerator;
 class PipelineBroadcastExchange;
@@ -102,7 +104,8 @@ public:
 public:
 	PhysicalMergeInto(PhysicalPlan &physical_plan, vector<LogicalType> types, PhysicalOperator &child,
 	                  map<MergeActionCondition, vector<unique_ptr<MergeIntoOperator>>> actions, idx_t row_id_index,
-	                  optional_idx source_marker, bool parallel, bool return_chunk, bool serialize_actions = false);
+	                  optional_idx source_marker, bool parallel, bool return_chunk, bool serialize_actions = false,
+	                  optional_ptr<DuckTableEntry> table = nullptr);
 
 	//! List of all actions
 	vector<unique_ptr<MergeIntoOperator>> actions;
@@ -117,6 +120,8 @@ public:
 	//! Whether the actions must run one after the other instead of concurrently - required when multiple actions
 	//! append to the same table, which their operators cannot do concurrently
 	bool serialize_actions;
+	//! The target table, if DuckDB operators run the actions (which check the constraints at the statement end)
+	optional_ptr<DuckTableEntry> table;
 
 public:
 	// Source interface
@@ -146,6 +151,8 @@ public:
 
 	//! Verifies the constraints of the statement once, at its end: after all actions, before any row is returned
 	void VerifyStatementConstraints(ClientContext &context) const;
+	//! Takes the referenced rows that a delete or update action deleted (in its sink finalize)
+	void AddDeletedRows(unique_ptr<StatementDeletedRows> rows) const;
 
 public:
 	void BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline) override;

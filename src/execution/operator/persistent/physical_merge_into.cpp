@@ -135,10 +135,11 @@ InsertionOrderPreservingMap<string> PhysicalMergeActionSource::ParamsToString() 
 PhysicalMergeInto::PhysicalMergeInto(PhysicalPlan &physical_plan, vector<LogicalType> types, PhysicalOperator &child,
                                      map<MergeActionCondition, vector<unique_ptr<MergeIntoOperator>>> actions_p,
                                      idx_t row_id_index, optional_idx source_marker, bool parallel_p,
-                                     bool return_chunk_p, bool serialize_actions_p)
+                                     bool return_chunk_p, bool serialize_actions_p,
+                                     optional_ptr<DuckTableEntry> table_p)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::MERGE_INTO, std::move(types), 1),
       row_id_index(row_id_index), source_marker(source_marker), parallel(parallel_p), return_chunk(return_chunk_p),
-      serialize_actions(serialize_actions_p) {
+      serialize_actions(serialize_actions_p), table(table_p) {
 	children.push_back(child);
 
 	map<MergeActionCondition, MergeActionRange> ranges;
@@ -366,31 +367,12 @@ public:
 	}
 };
 
-//! The table that the operator of a DuckDB action writes
-static optional_ptr<DuckTableEntry> GetActionTable(PhysicalOperator &op) {
-	switch (op.type) {
-	case PhysicalOperatorType::INSERT:
-		return op.Cast<PhysicalInsert>().insert_table;
-	case PhysicalOperatorType::UPDATE:
-		return &op.Cast<PhysicalUpdate>().tableref;
-	case PhysicalOperatorType::DELETE_OPERATOR:
-		return &op.Cast<PhysicalDelete>().tableref;
-	default:
-		return nullptr;
-	}
-}
-
 class MergeIntoGlobalState : public GlobalSinkState {
 public:
 	MergeIntoGlobalState(ClientContext &context, const PhysicalMergeInto &op) : op(op) {
 		merged_count = 0;
-		for (auto &action : op.actions) {
-			if (action->op && !table) {
-				table = GetActionTable(*action->op);
-			}
-		}
 		// the actions append only the rows that the merge into pushes to them
-		first_local_row = table ? table->GetStorage().GetLocalRowCount(context) : 0;
+		first_local_row = op.table ? op.table->GetStorage().GetLocalRowCount(context) : 0;
 		for (auto &action : op.actions) {
 			shared_ptr<PipelineBroadcastExchange> exchange;
 			if (action->source) {
@@ -413,12 +395,13 @@ public:
 	}
 
 	const PhysicalMergeInto &op;
-	//! The target table, if the actions are run by DuckDB operators
-	optional_ptr<DuckTableEntry> table;
 	//! The first transaction-local row of the table that the actions append
 	idx_t first_local_row;
+	//! The result pipelines of the actions can initialize their sources, which verify, concurrently
 	mutex verify_lock;
 	bool verified = false;
+	//! The referenced rows that the delete and update actions deleted
+	unique_ptr<StatementDeletedRows> deleted_rows;
 	//! The exchange of every action - NULL for actions that have no operator to push data into
 	vector<shared_ptr<PipelineBroadcastExchange>> exchanges;
 	atomic<idx_t> merged_count;
@@ -615,32 +598,21 @@ SinkFinalizeType PhysicalMergeInto::Finalize(Pipeline &pipeline, Event &event, C
 void PhysicalMergeInto::VerifyStatementConstraints(ClientContext &context) const {
 	auto &g = sink_state->Cast<MergeIntoGlobalState>();
 	lock_guard<mutex> guard(g.verify_lock);
-	if (g.verified || !g.table) {
+	if (g.verified || !table) {
 		return;
 	}
-	// the referenced rows that the delete and update actions deleted
-	optional_ptr<StatementDeletedRows> referenced_rows;
-	for (auto &action : actions) {
-		if (!action->op) {
-			continue;
-		}
-		optional_ptr<StatementDeletedRows> action_rows;
-		if (action->op->type == PhysicalOperatorType::DELETE_OPERATOR) {
-			action_rows = action->op->Cast<PhysicalDelete>().GetReferencedRows();
-		} else if (action->op->type == PhysicalOperatorType::UPDATE) {
-			action_rows = action->op->Cast<PhysicalUpdate>().GetReferencedRows();
-		}
-		if (!action_rows) {
-			continue;
-		}
-		if (referenced_rows) {
-			referenced_rows->Combine(*action_rows);
-		} else {
-			referenced_rows = action_rows;
-		}
-	}
-	g.table->GetStorage().VerifyStatementConstraints(context, g.first_local_row, referenced_rows);
+	table->GetStorage().VerifyStatementConstraints(context, g.first_local_row, g.deleted_rows.get());
 	g.verified = true;
+}
+
+void PhysicalMergeInto::AddDeletedRows(unique_ptr<StatementDeletedRows> rows) const {
+	auto &g = sink_state->Cast<MergeIntoGlobalState>();
+	lock_guard<mutex> guard(g.verify_lock);
+	if (g.deleted_rows) {
+		g.deleted_rows->Combine(*rows);
+	} else {
+		g.deleted_rows = std::move(rows);
+	}
 }
 
 SourceResultType PhysicalMergeInto::GetDataInternal(ExecutionContext &context, DataChunk &chunk,

@@ -486,11 +486,14 @@ unique_ptr<GlobalSourceState> PhysicalUpdate::GetGlobalSourceState(ClientContext
 	return make_uniq<UpdateSourceState>(*this);
 }
 
-optional_ptr<StatementDeletedRows> PhysicalUpdate::GetReferencedRows() const {
-	if (!sink_state) {
-		return nullptr;
+SinkFinalizeType PhysicalUpdate::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
+                                          OperatorSinkFinalizeInput &input) const {
+	auto &g = input.global_state.Cast<UpdateGlobalState>();
+	if (merge_into && g.referenced_rows) {
+		// the merge into verifies the statement: it runs after the actions have finished
+		merge_into->AddDeletedRows(std::move(g.referenced_rows));
 	}
-	return sink_state->Cast<UpdateGlobalState>().referenced_rows.get();
+	return SinkFinalizeType::READY;
 }
 
 ProgressData PhysicalUpdate::GetProgress(ClientContext &context, GlobalSourceState &gstate) const {
