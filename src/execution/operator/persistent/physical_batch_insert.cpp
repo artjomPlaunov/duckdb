@@ -589,7 +589,7 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 		// finally, merge the row groups into the local storage
 		for (const auto collection_index : final_collections) {
 			auto &collection = data_table.GetOptimisticCollection(context, collection_index);
-			data_table.LocalMerge(context, table, collection);
+			data_table.LocalMerge(context, table, collection, AppendConstraintMode::STATEMENT_END);
 			data_table.ResetOptimisticCollection(context, collection_index);
 		}
 

@@ -166,7 +166,8 @@ public:
 	void VerifyStatementConstraints(ClientContext &context, idx_t first_local_row,
 	                                optional_ptr<StatementDeletedRows> deleted_rows = nullptr);
 	//! Merge a row group collection into the transaction-local storage
-	void LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection);
+	void LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection,
+	                AppendConstraintMode constraint_mode);
 	//! Create an optimistic row group collection for this table. Used for optimistically writing parallel appends.
 	//! Returns the index into the optimistic_collections vector for newly created collection.
 	PhysicalIndex CreateOptimisticCollection(ClientContext &context, unique_ptr<OptimisticWriteCollection> collection);
@@ -346,8 +347,13 @@ private:
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);
 
-	//! Probe the shared unique indexes with the statement's new local rows, in row order
-	void VerifyStatementUniqueKeys(ClientContext &context, idx_t first_local_row);
+	//! Append the statement's new local rows to the transaction-local unique indexes. Returns the first conflict (the
+	//! rows are appended all the same) and the first row of the chunk that has it.
+	ErrorData AppendStatementRowsToLocalIndexes(ClientContext &context, idx_t first_local_row, row_t &error_row);
+	//! Probe the shared unique indexes with the statement's new local rows, in row order; throws the local conflict
+	//! once the probe reaches its chunk
+	void VerifyStatementUniqueKeys(ClientContext &context, idx_t first_local_row, const ErrorData &local_error,
+	                               row_t local_error_row);
 
 	void InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
 	                              const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row);

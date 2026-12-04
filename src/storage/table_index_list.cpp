@@ -183,7 +183,11 @@ ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, Da
                                  IndexAppendMode append_mode, optional_idx active_checkpoint) {
 	Vector row_ids(LogicalType::ROW_TYPE);
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
+	return Append(delete_indexes, chunk, row_ids, append_mode, active_checkpoint);
+}
 
+ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, Vector &row_ids,
+                                 IndexAppendMode append_mode, optional_idx active_checkpoint) {
 	annotated_lock_guard lock(index_entries_lock);
 	vector<shared_ptr<IndexEntry>> already_appended;
 

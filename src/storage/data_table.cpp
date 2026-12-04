@@ -1099,9 +1099,10 @@ OptimisticDataWriter &DataTable::GetOptimisticWriter(ClientContext &context) {
 	return local_storage.GetOptimisticWriter(context.GetContext(), *this);
 }
 
-void DataTable::LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection) {
+void DataTable::LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection,
+                           AppendConstraintMode constraint_mode) {
 	auto &local_storage = LocalStorage::Get(context, db);
-	local_storage.LocalMerge(context.GetContext(), *this, table_entry, collection);
+	local_storage.LocalMerge(context.GetContext(), *this, table_entry, collection, constraint_mode);
 }
 
 void DataTable::LocalWALAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
@@ -1196,15 +1197,112 @@ idx_t DataTable::GetLocalRowCount(ClientContext &context) {
 
 void DataTable::VerifyStatementConstraints(ClientContext &context, idx_t first_local_row,
                                            optional_ptr<StatementDeletedRows> deleted_rows) {
+	// the foreign key checks find the transaction's own rows in the local unique indexes: fill them first
+	row_t local_error_row = MAX_ROW_ID;
+	auto local_error = AppendStatementRowsToLocalIndexes(context, first_local_row, local_error_row);
 	// main's precedence: the referenced keys the statement removed, its unique keys, then the keys it references
 	if (deleted_rows) {
 		StatementForeignKeyCheck::VerifyDeletedRows(context, *deleted_rows);
 	}
-	VerifyStatementUniqueKeys(context, first_local_row);
+	VerifyStatementUniqueKeys(context, first_local_row, local_error, local_error_row);
+	if (local_error.HasError()) {
+		local_error.Throw();
+	}
 	StatementForeignKeyCheck::VerifyNewRows(context, *this, first_local_row);
 }
 
-void DataTable::VerifyStatementUniqueKeys(ClientContext &context, idx_t first_local_row) {
+ErrorData DataTable::AppendStatementRowsToLocalIndexes(ClientContext &context, idx_t first_local_row,
+                                                       row_t &error_row) {
+	auto &transaction = DuckTransaction::Get(context, db);
+	auto storage = transaction.GetLocalStorage().GetStorage(*this);
+	if (!storage || storage->GetAppendIndexes().Empty()) {
+		return ErrorData();
+	}
+	auto append_key = storage->LockAppend();
+	auto flush_key = storage->LockShared();
+	auto &index_list = storage->GetAppendIndexes();
+	auto &collection = storage->GetCollection();
+	auto end_row = collection.GetNextRowId();
+	if (first_local_row >= end_row) {
+		return ErrorData();
+	}
+
+	// scan the indexed columns and the row ids of the statement's live rows, in row order
+	auto indexed_columns = index_list.GetIndexedColumns();
+	vector<StorageIndex> column_ids(indexed_columns.begin(), indexed_columns.end());
+	std::sort(column_ids.begin(), column_ids.end());
+	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	auto &types = collection.GetTypes();
+	vector<LogicalType> scan_types;
+	for (idx_t i = 0; i + 1 < column_ids.size(); i++) {
+		scan_types.push_back(types[column_ids[i].GetPrimaryIndex()]);
+	}
+	scan_types.push_back(LogicalType::ROW_TYPE);
+
+	auto local_start = NumericCast<idx_t>(MAX_ROW_ID);
+	auto first_row_id = NumericCast<row_t>(local_start + first_local_row);
+	TableScanState scan_state;
+	scan_state.Initialize(column_ids);
+	collection.InitializeScanWithOffset(context.GetContext(), scan_state.local_state, column_ids,
+	                                    local_start + first_local_row, local_start + end_row);
+	DataChunk scan_chunk;
+	scan_chunk.Initialize(context, scan_types);
+	// the index expressions refer to all table columns: the columns that are not scanned stay empty
+	DataChunk rows;
+	rows.InitializeEmpty(types);
+	SelectionVector sel(STANDARD_VECTOR_SIZE);
+	ErrorData first_error;
+	while (true) {
+		scan_chunk.Reset();
+		scan_state.local_state.Scan(transaction, scan_chunk);
+		if (scan_chunk.size() == 0) {
+			break;
+		}
+		// the scan starts at the vector of the first row
+		idx_t count = 0;
+		for (auto entry : scan_chunk.data.back().Values<row_t>()) {
+			if (entry.GetValue() >= first_row_id) {
+				sel.set_index(count++, entry.GetIndex());
+			}
+		}
+		if (count == 0) {
+			continue;
+		}
+		if (count != scan_chunk.size()) {
+			scan_chunk.Slice(sel, count);
+		}
+		for (idx_t c = 0; c < types.size(); c++) {
+			rows.data[c].Reference(Value(types[c]), count_t(count));
+		}
+		for (idx_t i = 0; i + 1 < column_ids.size(); i++) {
+			rows.data[column_ids[i].GetPrimaryIndex()].Reference(scan_chunk.data[i]);
+		}
+		rows.CheckCardinality(count);
+		auto &row_ids = scan_chunk.data.back();
+		if (!first_error.HasError()) {
+			auto error = index_list.Append(storage->GetDeleteIndexes(), rows, row_ids, storage->index_append_mode,
+			                               optional_idx());
+			if (!error.HasError()) {
+				continue;
+			}
+			if (Exception::InvalidatesDatabase(error.Type())) {
+				error.Throw();
+			}
+			// the failing chunk was not appended; keep filling so that the foreign key checks see every row
+			first_error = std::move(error);
+			error_row = row_ids.Values<row_t>()[0].GetValue();
+		}
+		auto error = index_list.Append(storage->GetDeleteIndexes(), rows, row_ids, IndexAppendMode::INSERT_DUPLICATES,
+		                               optional_idx());
+		if (error.HasError()) {
+			error.Throw();
+		}
+	}
+	return first_error;
+}
+
+void DataTable::VerifyStatementUniqueKeys(ClientContext &context, idx_t first_local_row, const ErrorData &local_error,
+                                          row_t local_error_row) {
 	if (!HasUniqueIndexes()) {
 		return;
 	}
@@ -1273,6 +1371,10 @@ void DataTable::VerifyStatementUniqueKeys(ClientContext &context, idx_t first_lo
 		rows.CheckCardinality(count);
 		// the index list is locked per chunk only: a concurrent DROP INDEX retires its entry under that lock
 		info->indexes.VerifyUniqueIndexes(&storage->GetDeleteIndexes(), rows, nullptr);
+		// as per chunk: the conflicts with committed rows first, then the ones with the transaction's own rows
+		if (local_error.HasError() && scan_chunk.data.back().Values<row_t>()[count - 1].GetValue() >= local_error_row) {
+			local_error.Throw();
+		}
 	}
 }
 

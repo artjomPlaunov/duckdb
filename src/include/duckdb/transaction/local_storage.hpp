@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/enums/append_constraint_mode.hpp"
 #include "duckdb/storage/table/table_index_list.hpp"
 #include "duckdb/storage/optimistic_data_writer.hpp"
 #include "duckdb/storage/storage_lock.hpp"
@@ -213,7 +214,7 @@ public:
 	static void FinalizeAppend(LocalAppendState &state);
 	//! Merge a row group collection into the transaction-local storage
 	void LocalMerge(Context &context, DataTable &table, DuckTableEntry &table_entry,
-	                OptimisticWriteCollection &collection);
+	                OptimisticWriteCollection &collection, AppendConstraintMode constraint_mode);
 	//! Create an optimistic row group collection for this table.
 	//! Returns the index into the optimistic_collections vector for newly created collection.
 	PhysicalIndex CreateOptimisticCollection(Context &context, DataTable &table,

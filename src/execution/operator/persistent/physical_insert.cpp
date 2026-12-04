@@ -707,7 +707,7 @@ SinkCombineResultType PhysicalInsert::Combine(ExecutionContext &context, Operato
 		gstate.unmerged_collections.push_back(lstate.collection_index);
 	} else {
 		// we have written rows to disk optimistically - merge directly into the transaction-local storage
-		gstate.table.GetStorage().LocalMerge(context.client, gstate.table, optimistic_collection);
+		gstate.table.GetStorage().LocalMerge(context.client, gstate.table, optimistic_collection, constraint_mode);
 		auto &optimistic_writer = gstate.table.GetStorage().GetOptimisticWriter(context.client);
 		optimistic_writer.Merge(context.client.GetContext(), *lstate.optimistic_writer);
 	}
@@ -764,7 +764,7 @@ public:
 		auto &optimistic_writer = data_table.GetOptimisticWriter(context);
 		for (idx_t i = 0; i < mergers.size(); i++) {
 			auto &collection = data_table.GetOptimisticCollection(context, merged_collections[i]);
-			data_table.LocalMerge(context, table, collection);
+			data_table.LocalMerge(context, table, collection, op.constraint_mode);
 			data_table.ResetOptimisticCollection(context, merged_collections[i]);
 			optimistic_writer.Merge(context.GetContext(), *writers[i]);
 		}

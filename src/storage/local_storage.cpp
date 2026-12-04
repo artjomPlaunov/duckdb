@@ -577,7 +577,8 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 	auto offset = NumericCast<idx_t>(MAX_ROW_ID) + storage->GetCollection().GetNextRowId();
 	idx_t base_id = offset + state.append_state.total_append_count;
 
-	if (!storage->GetAppendIndexes().Empty()) {
+	// at the end of the statement, DataTable::VerifyStatementConstraints appends the statement's rows
+	if (state.constraint_mode == AppendConstraintMode::PER_CHUNK && !storage->GetAppendIndexes().Empty()) {
 		auto error =
 		    storage->GetAppendIndexes().Append(storage->GetDeleteIndexes(), table_chunk, NumericCast<row_t>(base_id),
 		                                       storage->index_append_mode, optional_idx());
@@ -601,12 +602,12 @@ void LocalStorage::FinalizeAppend(LocalAppendState &state) {
 }
 
 void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry &table_entry,
-                              OptimisticWriteCollection &collection) {
+                              OptimisticWriteCollection &collection, AppendConstraintMode constraint_mode) {
 	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
 	auto &storage = *storage_ptr;
 	auto append_lock = storage.LockAppend();
 	storage.table_entry = &table_entry;
-	if (!storage.GetAppendIndexes().Empty()) {
+	if (constraint_mode == AppendConstraintMode::PER_CHUNK && !storage.GetAppendIndexes().Empty()) {
 		// append data to indexes if required
 		row_t base_id = MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId());
 		auto error = storage.AppendToIndexes(transaction, *collection.collection, storage.GetAppendIndexes(),

@@ -1,0 +1,210 @@
+# name: test/sql/constraints/statement_end/test_statement_end_own_rows.test
+# description: The transaction's own rows enter its local unique index at the end of each statement
+# group: [statement_end]
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
+
+# a key shift over the transaction's own rows
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t SELECT i, i FROM range(1, 5001) t(i);
+
+statement ok
+UPDATE t SET id = id + 1;
+
+statement ok
+UPDATE t SET id = id - 2;
+
+query III
+SELECT count(*), min(id), max(id) FROM t;
+----
+5000	0	4999
+
+statement ok
+COMMIT;
+
+query IIII
+SELECT count(*), count(DISTINCT id), min(id), sum(v) - sum(id) FROM t;
+----
+5000	5000	0	5000
+
+# the index enforces the keys after the commit
+statement error
+INSERT INTO t VALUES (4999, 0);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 4999" violates primary key constraint.*
+
+# a permutation across chunks, of committed rows and of own rows
+statement ok
+DELETE FROM t;
+
+statement ok
+INSERT INTO t SELECT i, i FROM range(1, 3001) t(i);
+
+statement ok
+UPDATE t SET id = 3001 - id;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id + v = 3001) FROM t;
+----
+3000	3000
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t SELECT i, i FROM range(10001, 13001) t(i);
+
+statement ok
+UPDATE t SET id = 23002 - id WHERE id > 10000;
+
+statement ok
+UPDATE t SET id = 3001 - id WHERE id <= 3000;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id = v OR id + v = 23002) FROM t;
+----
+6000	6000
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), count(DISTINCT id) FROM t;
+----
+6000	6000
+
+# a duplicate within one statement, across chunks
+statement error
+INSERT INTO t SELECT i, 0 FROM range(20000, 23000) t(i) UNION ALL SELECT 20005, 1;
+----
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "20005".*
+
+statement ok
+BEGIN;
+
+statement error
+INSERT INTO t SELECT i, 0 FROM range(20000, 23000) t(i) UNION ALL SELECT 20005, 1;
+----
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "20005".*
+
+# the failed statement aborted the transaction
+statement error
+SELECT count(*) FROM t;
+----
+<REGEX>:.*Current transaction is aborted.*
+
+statement ok
+ROLLBACK;
+
+# a duplicate of an own row of an earlier statement
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t SELECT i, 0 FROM range(20000, 25000) t(i);
+
+statement error
+INSERT INTO t SELECT i, 0 FROM range(30000, 33000) t(i) UNION ALL SELECT 24000, 1;
+----
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "24000".*
+
+statement ok
+ROLLBACK;
+
+# a shift of part of the own rows that ends on an own row that keeps its key
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t SELECT i, 0 FROM range(20000, 25000) t(i);
+
+statement error
+UPDATE t SET id = id + 1 WHERE id >= 20000 AND id < 24000;
+----
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "24000".*
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM t WHERE id >= 20000;
+----
+0
+
+# the first conflict in row order is reported: an own duplicate in an early chunk before a committed one in a later
+# chunk, and the other way around
+statement error
+INSERT INTO t SELECT CASE WHEN i < 2 THEN 40000 WHEN i = 2999 THEN 5 ELSE 50000 + i END, i FROM range(3000) t(i);
+----
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "40000".*
+
+statement error
+INSERT INTO t SELECT CASE WHEN i = 0 THEN 5 WHEN i >= 2998 THEN 40000 ELSE 50000 + i END, i FROM range(3000) t(i);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 5" violates primary key constraint.*
+
+# within one chunk, the committed rows are checked first
+statement error
+INSERT INTO t VALUES (40000, 0), (40000, 1), (5, 2);
+----
+<REGEX>:Constraint Error: Duplicate key "id: 5" violates primary key constraint.*
+
+# deleted own rows leave the local index: delete, re-insert and shift in one transaction
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t SELECT i, 0 FROM range(20000, 25000) t(i);
+
+statement ok
+DELETE FROM t WHERE id >= 22000 AND id < 25000;
+
+statement ok
+INSERT INTO t SELECT i, 1 FROM range(22000, 24000) t(i);
+
+statement ok
+UPDATE t SET id = id + 1 WHERE id >= 20000;
+
+statement error
+INSERT INTO t VALUES (24000, 0);
+----
+<REGEX>:Constraint Error: PRIMARY KEY or UNIQUE constraint violation: duplicate key "24000".*
+
+statement ok
+ROLLBACK;
+
+# ON CONFLICT resolves its conflicts with own rows that an earlier statement shifted
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t SELECT i, 0 FROM range(20000, 25000) t(i);
+
+statement ok
+UPDATE t SET id = id + 1 WHERE id >= 20000;
+
+statement ok
+INSERT INTO t SELECT i, 1 FROM range(19000, 21000) t(i) ON CONFLICT DO NOTHING;
+
+statement ok
+INSERT INTO t SELECT i, 2 FROM range(24000, 26000) t(i) ON CONFLICT DO UPDATE SET v = excluded.v;
+
+statement ok
+INSERT OR REPLACE INTO t SELECT i, 3 FROM range(25000, 25500) t(i);
+
+query IIII
+SELECT count(*), sum(v), min(id), max(id) FROM t WHERE id >= 19000;
+----
+7000	5501	19000	25999
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), count(DISTINCT id) FROM t;
+----
+13000	13000

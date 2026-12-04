@@ -1,0 +1,69 @@
+# name: test/sql/constraints/statement_end/test_statement_end_own_rows_fk.test
+# description: Foreign keys see the transaction's own rows of the statement in the local unique index
+# group: [statement_end]
+
+statement ok
+CREATE TABLE s (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES s (id));
+
+# own self-referencing rows that reference rows of later chunks, then a shift of keys and references
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO s SELECT i, 4999 - i FROM range(5000) t(i);
+
+statement ok
+UPDATE s SET id = id + 1, parent = parent + 1;
+
+query III
+SELECT count(*), min(id), count(*) FILTER (WHERE parent + id = 5001) FROM s;
+----
+5000	1	5000
+
+# a shift of the keys alone leaves the row that referenced 5000 without a parent
+statement error
+UPDATE s SET id = id + 1;
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "parent: 1" is still referenced by a foreign key in a different table.*
+
+statement ok
+ROLLBACK;
+
+# committed rows, shifted in one statement
+statement ok
+INSERT INTO s SELECT i, 4999 - i FROM range(5000) t(i);
+
+statement ok
+UPDATE s SET id = id + 1, parent = parent + 1;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE parent + id = 5001) FROM s;
+----
+5000	5000
+
+# own parents of another table, shifted together with their children
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INTEGER REFERENCES p (id));
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO p SELECT i FROM range(5000) t(i);
+
+statement ok
+UPDATE p SET id = id + 1;
+
+statement ok
+INSERT INTO c SELECT i FROM range(1, 5001) t(i);
+
+statement error
+INSERT INTO c VALUES (0);
+----
+<REGEX>:Constraint Error: Violates foreign key constraint because key "id: 0" does not exist in the referenced table.*
+
+statement ok
+ROLLBACK;
