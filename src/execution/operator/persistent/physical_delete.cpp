@@ -11,7 +11,7 @@
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
 #include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/storage/data_table.hpp"
-#include "duckdb/storage/statement_foreign_keys.hpp"
+#include "duckdb/storage/foreign_key_check.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"

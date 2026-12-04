@@ -4,7 +4,7 @@
 #include "duckdb/execution/operator/persistent/physical_insert.hpp"
 #include "duckdb/execution/operator/persistent/physical_update.hpp"
 #include "duckdb/storage/data_table.hpp"
-#include "duckdb/storage/statement_foreign_keys.hpp"
+#include "duckdb/storage/foreign_key_check.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"

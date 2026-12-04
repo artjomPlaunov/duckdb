@@ -29,7 +29,7 @@
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/checkpoint/pending_publication.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
-#include "duckdb/storage/statement_foreign_keys.hpp"
+#include "duckdb/storage/foreign_key_check.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
@@ -1199,13 +1199,13 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, optional_ptr<
 	}
 	// main's precedence: the referenced keys the statement removed, its unique keys, then the keys it references
 	if (deleted_rows) {
-		StatementForeignKeyCheck::VerifyDeletedRows(context, *deleted_rows);
+		ForeignKeyCheck::VerifyRemovedKeys(context, *deleted_rows);
 	}
 	if (unique_error.HasError()) {
 		unique_error.Throw();
 	}
 	if (storage && !new_rows.empty()) {
-		StatementForeignKeyCheck::VerifyNewRows(context, *storage, new_rows);
+		ForeignKeyCheck::VerifyNewRows(context, transaction, *storage, new_rows);
 	}
 }
 
@@ -1599,17 +1599,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 		if (is_transaction_delete) {
 			if (state.deleted_rows) {
 				// the rows cannot be read once they are deleted: keep their keys
-				auto &deleted_rows = *state.deleted_rows;
-				vector<StorageIndex> key_ids;
-				for (auto &column : deleted_rows.key_columns) {
-					key_ids.emplace_back(column.index);
-				}
-				key_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
-				DataChunk keys;
-				keys.Initialize(Allocator::Get(context), deleted_rows.local_types, current_count);
-				ColumnFetchState fetch_state(context);
-				local_storage.FetchChunk(*this, offset_ids, current_count, key_ids, keys, fetch_state);
-				deleted_rows.AddLocalRows(keys);
+				state.deleted_rows->AddLocalRows(context, *this, offset_ids, current_count);
 			} else if (state.has_delete_constraints) {
 				// Verify any delete constraints.
 				ColumnFetchState fetch_state(context);
