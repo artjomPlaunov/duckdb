@@ -50,7 +50,7 @@ INSERT INTO c VALUES (2, 20, 200)
 statement error con1
 COMMIT
 ----
-<REGEX>:Constraint Error:.*"pid: 2" is still referenced.*
+<REGEX>:.*Failed to commit: Violates foreign key constraint because key "pid: 2" is still referenced.*
 
 query I
 SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
