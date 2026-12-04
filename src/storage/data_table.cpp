@@ -1721,7 +1721,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 
 		// This is a regular DELETE.
 		if (state.deleted_rows) {
-			state.deleted_rows->AddCommittedRows(ids + current_offset, current_count);
+			state.deleted_rows->AddCommittedRows(offset_ids, current_count);
 		} else if (state.has_delete_constraints) {
 			// Verify any delete constraints.
 			ColumnFetchState fetch_state(context);
