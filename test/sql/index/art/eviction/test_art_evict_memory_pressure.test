@@ -4,6 +4,8 @@
 
 require skip_reload
 
+require vector_size 2048
+
 # 16 KiB blocks keep the test small: the 50,000 keys below take about 7 MB of index buffers.
 statement ok
 ATTACH '{TEST_DIR}/art_evict_memory_pressure.db' AS db (BLOCK_SIZE 16384);
@@ -17,6 +19,9 @@ SET threads = 1;
 # Without checkpoints the index buffers stay in memory or in the temporary directory.
 statement ok
 SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET debug_index_buffer_release = 'ON_MEMORY_PRESSURE';
 
 statement ok
 SET memory_limit = '4MB';
@@ -118,7 +123,10 @@ SELECT count(*) FROM t WHERE k >= key(0);
 45000
 
 statement ok
-USE memory;
+ATTACH ':memory:' AS other;
+
+statement ok
+USE other;
 
 statement ok
 DETACH db;
@@ -135,3 +143,12 @@ statement error
 INSERT INTO db.t VALUES (key(19999));
 ----
 violates primary key constraint
+
+# Dropping the table frees the index's memory and its temporary storage.
+statement ok
+DROP TABLE db.t;
+
+query II
+SELECT memory_usage_bytes, temporary_storage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+0	0

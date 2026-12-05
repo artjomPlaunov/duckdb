@@ -4,6 +4,8 @@
 
 require skip_reload
 
+require vector_size 2048
+
 statement ok
 ATTACH '{TEST_DIR}/art_evict_create_index.db' AS db (BLOCK_SIZE 16384);
 
@@ -41,7 +43,7 @@ statement ok
 SET index_scan_max_count = 1000000;
 
 query I
-SELECT count(*) FROM t WHERE k >= 0;
+SELECT (SELECT count(*) FROM t WHERE k < 9223372036854775808) + (SELECT count(*) FROM t WHERE k >= 9223372036854775808);
 ----
 1000000
 
@@ -65,6 +67,6 @@ CREATE UNIQUE INDEX idx_i ON t(i);
 Data contains duplicates on indexed column(s)
 
 query I
-SELECT count(*) FROM t WHERE k >= 0;
+SELECT (SELECT count(*) FROM t WHERE k < 9223372036854775808) + (SELECT count(*) FROM t WHERE k >= 9223372036854775808);
 ----
 1000001

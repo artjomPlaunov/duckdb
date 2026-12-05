@@ -383,11 +383,6 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 	} else {
 		buffer_manager = make_uniq<StandardBufferManager>(*this, config.options.temporary_directory);
 	}
-	auto idle_pin_registry = buffer_manager->GetIdlePinRegistry();
-	if (idle_pin_registry) {
-		idle_pin_registry->SetRelease(Settings::Get<DebugIndexBufferReleaseSetting>(config));
-		idle_pin_registry->SetFailPinCountdown(Settings::Get<DebugFailIndexBufferPinSetting>(config));
-	}
 
 	metrics_manager = make_uniq<MetricsManager>();
 
@@ -614,6 +609,9 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 		    *config.block_allocator, config.options.maximum_memory,
 		    Settings::Get<BufferManagerTrackEvictionTimestampsSetting>(config),
 		    DBConfig::ParseMemoryLimitOrMaximum(Settings::Get<AllocatorBulkDeallocationFlushThresholdSetting>(config)));
+		auto &idle_pin_registry = config.buffer_pool->GetIdlePinRegistry();
+		idle_pin_registry.SetRelease(Settings::Get<DebugIndexBufferReleaseSetting>(config));
+		idle_pin_registry.SetFailPinCountdown(Settings::Get<DebugFailIndexBufferPinSetting>(config));
 	}
 	config.block_allocator->SetBufferPool(config.buffer_pool);
 	config.db_cache_entry = std::move(new_config.db_cache_entry);

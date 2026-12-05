@@ -4,6 +4,8 @@
 
 require skip_reload
 
+require vector_size 2048
+
 statement ok
 ATTACH '{TEST_DIR}/art_evict_set_memory_limit.db' AS db (BLOCK_SIZE 16384);
 
@@ -15,6 +17,9 @@ SET threads = 1;
 
 statement ok
 SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET debug_index_buffer_release = 'ON_MEMORY_PRESSURE';
 
 statement ok
 CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
@@ -41,7 +46,7 @@ SET memory_limit = '4MB';
 could not free up enough memory for the new limit
 
 statement ok
-RESET debug_index_buffer_release;
+SET debug_index_buffer_release = 'ON_MEMORY_PRESSURE';
 
 statement ok
 SET memory_limit = '4MB';

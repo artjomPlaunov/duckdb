@@ -1205,7 +1205,7 @@ jobs:
           export LSAN_OPTIONS="suppressions=$PWD/.sanitizer-leak-suppressions.txt"
           make unittest_relassert UNITTEST_SLOW_FLAGS="--track-runtime 30"
 
-      # With destroyed unpinned blocks, a pointer into an index buffer that outlives its segment handle is a sanitizer error.
+      # With destroyed unpinned blocks, a pointer into an index buffer that outlives its segment handle reads garbage.
       - name: Test index buffers that release their pins when idle
         if: ${{ !fromJson(needs.prepare.outputs.skip_tests) }}
         run: |

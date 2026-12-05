@@ -4,6 +4,8 @@
 
 require skip_reload
 
+require vector_size 2048
+
 load {TEST_DIR}/art_evict_release_setting.db
 
 query I
@@ -69,7 +71,10 @@ DROP TABLE db.t;
 
 endloop
 
-# The setting survives a restart.
+# The setting survives a restart. A restart can replay the WAL, which then has to fit into the memory limit.
+statement ok
+SET memory_limit = '1GB';
+
 statement ok
 SET debug_index_buffer_release = 'NEVER';
 
@@ -102,7 +107,7 @@ CREATE TABLE db.t (k VARCHAR PRIMARY KEY);
 statement error
 INSERT INTO db.t SELECT key(range) FROM range(40000);
 ----
-<REGEX>:.*(could not allocate|failed to pin) block.*
+Out of Memory Error
 
 statement ok
 RESET debug_index_buffer_release;

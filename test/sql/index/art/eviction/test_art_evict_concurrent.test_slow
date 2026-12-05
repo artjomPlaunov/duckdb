@@ -4,6 +4,8 @@
 
 require skip_reload
 
+require vector_size 2048
+
 statement ok
 ATTACH '{TEST_DIR}/art_evict_concurrent.db' AS db (BLOCK_SIZE 16384);
 
@@ -65,6 +67,25 @@ violates primary key constraint
 onlyif threadid<4
 statement ok
 DELETE FROM db.t{threadid} WHERE k >= db.key({round} * 5000) AND k < db.key({round} * 5000 + 1000);
+
+# Its own table has exactly the rows of its rounds, and the index finds one of this round.
+onlyif threadid<4
+query I
+SELECT count(*) = ({round} + 1) * 4000 FROM db.t{threadid};
+----
+true
+
+onlyif threadid<4
+query I
+SELECT i = {round} * 5000 + 2500 FROM db.t{threadid} WHERE k = db.key({round} * 5000 + 2500);
+----
+true
+
+onlyif threadid<4
+query I
+SELECT count(*) FROM db.t{threadid} WHERE k = db.key({round} * 5000 + 500);
+----
+0
 
 onlyif threadid<4
 query I

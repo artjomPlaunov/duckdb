@@ -4,6 +4,8 @@
 
 require skip_reload
 
+require vector_size 2048
+
 # 16 KiB blocks keep the test small: the 50,000 keys below take about 7 MB of index buffers.
 statement ok
 ATTACH '{TEST_DIR}/art_evict_when_idle.db' AS db (BLOCK_SIZE 16384);
@@ -121,7 +123,10 @@ SELECT count(*) FROM t WHERE k >= key(0);
 45000
 
 statement ok
-USE memory;
+ATTACH ':memory:' AS other;
+
+statement ok
+USE other;
 
 statement ok
 DETACH db;

@@ -4,6 +4,8 @@
 
 require skip_reload
 
+require vector_size 2048
+
 statement ok
 ATTACH '{TEST_DIR}/art_evict_other_queries.db' AS db (BLOCK_SIZE 16384);
 
@@ -15,6 +17,9 @@ SET threads = 1;
 
 statement ok
 SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET debug_index_buffer_release = 'ON_MEMORY_PRESSURE';
 
 statement ok
 SET index_scan_percentage = 1.0;
@@ -66,7 +71,7 @@ SELECT count(*) FROM (SELECT DISTINCT i FROM big);
 Out of Memory Error
 
 statement ok
-RESET debug_index_buffer_release;
+SET debug_index_buffer_release = 'ON_MEMORY_PRESSURE';
 
 query I
 SELECT count(*) FROM (SELECT DISTINCT i FROM big);

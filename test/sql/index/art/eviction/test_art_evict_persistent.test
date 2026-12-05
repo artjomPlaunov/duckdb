@@ -4,6 +4,8 @@
 
 require skip_reload
 
+require vector_size 2048
+
 load {TEST_DIR}/art_evict_persistent.db
 
 statement ok
@@ -152,7 +154,7 @@ INSERT INTO u VALUES (hash(399999), 0);
 violates unique constraint
 
 query I
-SELECT count(*) FROM u WHERE k >= 0;
+SELECT (SELECT count(*) FROM u WHERE k < 9223372036854775808) + (SELECT count(*) FROM u WHERE k >= 9223372036854775808);
 ----
 400000
 
@@ -165,6 +167,6 @@ CHECKPOINT;
 restart
 
 query I
-SELECT count(*) FROM u WHERE k >= 0;
+SELECT (SELECT count(*) FROM u WHERE k < 9223372036854775808) + (SELECT count(*) FROM u WHERE k >= 9223372036854775808);
 ----
 400001

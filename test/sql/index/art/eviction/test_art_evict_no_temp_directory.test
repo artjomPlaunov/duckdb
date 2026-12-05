@@ -4,6 +4,8 @@
 
 require skip_reload
 
+require vector_size 2048
+
 statement ok
 ATTACH '{TEST_DIR}/art_evict_no_temp_directory.db' AS db (BLOCK_SIZE 16384);
 

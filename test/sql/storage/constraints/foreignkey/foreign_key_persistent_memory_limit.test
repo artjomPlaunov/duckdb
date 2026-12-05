@@ -29,3 +29,6 @@ restart
 
 statement ok
 INSERT INTO fk_integers VALUES (3);
+
+statement ok
+CHECKPOINT;
