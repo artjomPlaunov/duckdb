@@ -77,7 +77,7 @@ WITH d AS (INSERT INTO p VALUES (10, 0), (11, 0) RETURNING id) INSERT INTO c SEL
 statement error
 WITH d AS (INSERT INTO p VALUES (20, 0) RETURNING id) INSERT INTO p SELECT id, 1 FROM d
 ----
-<REGEX>:Constraint Error:.*Duplicate key "id: 20".*
+<REGEX>:Constraint Error:.*duplicate key "20".*
 
 query I
 SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
