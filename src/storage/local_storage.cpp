@@ -632,7 +632,8 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 		}
 	} else if (state.statement_state) {
 		// at the end of the statement, DataTable::VerifyStatementConstraints checks and indexes the rows
-		state.statement_state->AddNewRows(NumericCast<row_t>(base_id), table_chunk.size());
+		state.statement_state->AddNewRows(NumericCast<row_t>(base_id), table_chunk.size(), table_chunk,
+		                                  storage->deleted_rows);
 	}
 
 	// Append the chunk to the local storage.
