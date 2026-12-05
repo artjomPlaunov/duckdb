@@ -231,7 +231,7 @@ void TransactionContext::JoinTransaction(const string &share_id) {
 	}
 	auto not_active = StringUtil::Format("invalid transaction identifier: \"%s\"", share_id);
 	auto aborted = StringUtil::Format("cannot join transaction \"%s\": it was aborted", share_id);
-	EnterTransaction(std::move(source), false, InheritedAccess::READ_WRITE, not_active, aborted);
+	EnterTransaction(std::move(source), TransactionJoinType::JOIN, not_active, aborted);
 }
 
 void TransactionContext::InheritTransaction(ClientContext &source, InheritedAccess access) {
@@ -246,7 +246,9 @@ void TransactionContext::InheritTransaction(ClientContext &source, InheritedAcce
 	}
 	// errors invalidate the transaction as they would in the connection it was inherited from
 	invalidation_policy = source.transaction.GetInvalidationPolicy();
-	EnterTransaction(source.transaction.GetCurrentTransaction(), true, access,
+	auto type =
+	    access == InheritedAccess::READ_ONLY ? TransactionJoinType::INHERIT_READ_ONLY : TransactionJoinType::INHERIT;
+	EnterTransaction(source.transaction.GetCurrentTransaction(), type,
 	                 "cannot inherit the transaction of a connection that has no active transaction",
 	                 "cannot inherit the transaction: it was aborted");
 }
@@ -257,7 +259,7 @@ unique_ptr<StatementCheckRegistration> TransactionContext::TryRegisterStatementC
 	return StatementCheckRegistration::TryRegister(std::move(transaction));
 }
 
-void TransactionContext::EnterTransaction(shared_ptr<MetaTransaction> transaction, bool inherit, InheritedAccess access,
+void TransactionContext::EnterTransaction(shared_ptr<MetaTransaction> transaction, TransactionJoinType type,
                                           const string &not_active_error, const string &aborted_error) {
 	if (!transaction || transaction->IsFinished()) {
 		throw TransactionException(not_active_error);
@@ -265,14 +267,14 @@ void TransactionContext::EnterTransaction(shared_ptr<MetaTransaction> transactio
 	if (ValidChecker::IsInvalidated(*transaction)) {
 		throw TransactionException(aborted_error);
 	}
-	if (!transaction->Join(inherit, access)) {
+	if (!transaction->Join(type)) {
 		throw TransactionException(not_active_error);
 	}
 	// a JOIN TRANSACTION statement runs in a transaction of its own: discard it and continue in the joined one
 	auto previous = TakeCurrentTransaction();
 	SetCurrentTransaction(std::move(transaction));
 	auto_commit = false;
-	inherited = inherit;
+	inherited = type != TransactionJoinType::JOIN;
 	if (previous) {
 		previous->MarkFinished();
 		try {

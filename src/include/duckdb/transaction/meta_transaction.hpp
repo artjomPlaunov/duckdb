@@ -75,11 +75,7 @@ public:
 	}
 	//! Adds a participant to the shared transaction. Returns false if the transaction already ended.
 	//! An inheriting participant cannot keep the transaction alive on its own (see Leave).
-	bool Join(bool inherited = false, InheritedAccess access = InheritedAccess::READ_WRITE);
-	//! Registers a running statement that checks the keys of its rows at its end: the transaction cannot be shared or
-	//! inherited (for writes) until it ends. Returns false if the transaction is shared.
-	bool TryRegisterStatementCheck();
-	void UnregisterStatementCheck();
+	bool Join(TransactionJoinType type = TransactionJoinType::JOIN);
 	struct LeaveResult {
 		//! Whether the participant that left was the last one - it then has to commit or roll back
 		bool last;
@@ -129,6 +125,12 @@ public:
 
 private:
 	friend class SecretManager;
+	friend class StatementCheckRegistration;
+
+	//! Registers a running statement that checks the keys of its rows at its end: the transaction cannot be shared or
+	//! inherited for writes until it ends. Returns false if another connection can write in the transaction.
+	bool TryRegisterStatementCheck();
+	void UnregisterStatementCheck();
 
 	//! Lock to prevent all_transactions and transactions from getting out of sync.
 	mutex lock;
@@ -160,6 +162,8 @@ private:
 	idx_t inherited_participants = 0;
 	//! Whether a connection ever inherited the transaction
 	bool inherited = false;
+	//! Whether a connection that can write ever inherited the transaction
+	bool inherited_for_writes = false;
 	//! Whether a participant voted to roll back
 	bool rollback_vote = false;
 	//! The identifier the transaction was exported under

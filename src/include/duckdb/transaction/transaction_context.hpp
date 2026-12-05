@@ -27,6 +27,8 @@ class TransactionManager;
 
 //! What a connection that inherits a transaction does in it
 enum class InheritedAccess : uint8_t { READ_WRITE, READ_ONLY };
+//! How a connection enters a transaction of another connection
+enum class TransactionJoinType : uint8_t { JOIN, INHERIT, INHERIT_READ_ONLY };
 
 //! The transaction context keeps track of all the information relating to the
 //! current transaction
@@ -114,7 +116,7 @@ private:
 	shared_ptr<MetaTransaction> GetCurrentTransaction();
 	void RollbackTransaction(const shared_ptr<MetaTransaction> &transaction, optional_ptr<ErrorData> error);
 	//! Joins `transaction` and continues in it, discarding the current transaction (if any)
-	void EnterTransaction(shared_ptr<MetaTransaction> transaction, bool inherit, InheritedAccess access,
+	void EnterTransaction(shared_ptr<MetaTransaction> transaction, TransactionJoinType type,
 	                      const string &not_active_error, const string &aborted_error);
 
 	TransactionContext(const TransactionContext &) = delete;

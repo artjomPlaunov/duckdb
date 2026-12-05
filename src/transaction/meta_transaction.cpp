@@ -213,28 +213,32 @@ string MetaTransaction::GetShareId() {
 	return share_id;
 }
 
-bool MetaTransaction::Join(bool inherited, InheritedAccess access) {
+bool MetaTransaction::Join(TransactionJoinType type) {
 	lock_guard<mutex> guard(shared_lock);
 	if (finished) {
 		return false;
 	}
 	// a connection that joins by identifier joins a shared transaction, which has no statement checks
-	D_ASSERT(inherited || statement_checks == 0);
-	if (statement_checks > 0 && access == InheritedAccess::READ_WRITE) {
+	D_ASSERT(type != TransactionJoinType::JOIN || statement_checks == 0);
+	if (statement_checks > 0 && type == TransactionJoinType::INHERIT) {
 		throw TransactionException("cannot inherit the transaction while one of its statements is running that "
 		                           "checks the keys of its rows at the end of the statement");
 	}
 	participants++;
-	if (inherited) {
+	if (type != TransactionJoinType::JOIN) {
 		inherited_participants++;
-		this->inherited = true;
+		inherited = true;
+	}
+	if (type == TransactionJoinType::INHERIT) {
+		inherited_for_writes = true;
 	}
 	return true;
 }
 
 bool MetaTransaction::TryRegisterStatementCheck() {
 	lock_guard<mutex> guard(shared_lock);
-	if (!share_id.empty() || inherited) {
+	// a connection that inherited the transaction only to read does not write in it
+	if (!share_id.empty() || inherited_for_writes) {
 		return false;
 	}
 	statement_checks++;

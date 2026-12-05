@@ -30,3 +30,30 @@ query II
 SELECT count(*), sum(a) FROM pk
 ----
 9	42
+
+# a filter query that inherited the transaction only read in it: later statements still check their keys at the end
+statement ok
+CREATE TABLE t(id INTEGER PRIMARY KEY)
+
+statement ok
+INSERT INTO t SELECT range FROM range(5000)
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/filter_query_statement_checks.parquet', 'filter_query':
+    'SELECT 0::BIGINT, pos, NULL::BIT FROM del UNION ALL SELECT pos + 1, NULL::BIGINT, NULL::BIT FROM del'}])
+----
+9
+
+statement ok
+UPDATE t SET id = id + 1
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), min(id), max(id) FROM t
+----
+5000	1	5000
