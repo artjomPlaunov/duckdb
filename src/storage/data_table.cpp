@@ -1024,18 +1024,27 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, StatementCons
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto storage = transaction.GetLocalStorage().GetStorage(*this);
 	ErrorData unique_error;
+	row_t unique_error_row = 0;
 	if (storage) {
 		auto append_key = storage->LockAppend();
 		auto new_rows_chunk = state.TakeNewRowsChunk(storage->deleted_rows);
 		// the unique check fills the local unique indexes first: both foreign key sides read the own rows there
-		unique_error = VerifyStatementUniqueKeys(context, *storage, new_rows, new_rows_chunk.get());
+		unique_error = VerifyStatementUniqueKeys(context, *storage, new_rows, new_rows_chunk.get(), unique_error_row);
 	}
-	// the error that is reported: a removed referenced key first, then a unique key, then a missing parent key
+	// a removed referenced key is reported first, then the first new row with a unique or missing parent key (the
+	// unique key first within a vector)
 	if (deleted_rows) {
 		ForeignKeyCheck::VerifyRemovedKeys(context, *deleted_rows);
 	}
 	if (unique_error.HasError()) {
-		unique_error.Throw();
+		// a missing parent key before the vector of the unique conflict is reported instead
+		LocalRowRanges earlier_rows;
+		for (auto &range : new_rows) {
+			if (range.first < unique_error_row) {
+				earlier_rows.emplace_back(range.first, MinValue(range.second, unique_error_row));
+			}
+		}
+		new_rows = std::move(earlier_rows);
 	}
 	if (storage && !new_rows.empty()) {
 		// the appends checked the keys of other parent tables, and found every parent unless missing_parent_keys
@@ -1044,10 +1053,14 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, StatementCons
 			    return missing_parent_keys || foreign_key.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE;
 		    });
 	}
+	if (unique_error.HasError()) {
+		unique_error.Throw();
+	}
 }
 
 ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTableStorage &storage,
-                                               const LocalRowRanges &new_rows, optional_ptr<DataChunk> new_rows_chunk) {
+                                               const LocalRowRanges &new_rows, optional_ptr<DataChunk> new_rows_chunk,
+                                               row_t &error_row) {
 	auto &local_indexes = storage.GetAppendIndexes();
 	const bool probe_shared = HasUniqueIndexes();
 	const bool append_local = !local_indexes.Empty();
@@ -1080,6 +1093,12 @@ ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTabl
 		}
 		rows.CheckCardinality(count);
 		auto &row_ids = scanned.data.back();
+		const bool had_error = first_error.HasError();
+		auto record_error_row = [&]() {
+			if (!had_error && first_error.HasError()) {
+				error_row = row_ids.Values<row_t>()[0].GetValue();
+			}
+		};
 
 		// as a per-chunk check: the conflicts with committed rows first, then the ones with the own rows
 		if (probe_shared && !first_error.HasError()) {
@@ -1092,6 +1111,7 @@ ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTabl
 					throw;
 				}
 				first_error = std::move(error);
+				record_error_row();
 			}
 		}
 		if (!append_local) {
@@ -1100,6 +1120,7 @@ ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTabl
 		if (!first_error.HasError()) {
 			first_error = local_indexes.Append(storage.GetDeleteIndexes(), rows, row_ids, storage.index_append_mode,
 			                                   optional_idx());
+			record_error_row();
 			if (!first_error.HasError()) {
 				return;
 			}

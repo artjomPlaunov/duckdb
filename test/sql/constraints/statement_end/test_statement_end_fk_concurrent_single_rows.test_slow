@@ -1,0 +1,53 @@
+# name: test/sql/constraints/statement_end/test_statement_end_fk_concurrent_single_rows.test_slow
+# description: Concurrent single-row child inserts and parent deletes leave no orphan
+# group: [statement_end]
+
+statement ok
+CREATE TABLE p (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INT REFERENCES p (id));
+
+statement ok
+INSERT INTO p SELECT range FROM range(200000);
+
+statement ok
+INSERT INTO c SELECT range * 2 FROM range(100000);
+
+# single-row child inserts: even threads valid parents, odd threads missing parents
+concurrentloop threadid 0 8
+
+loop i 0 2000
+
+statement maybe
+INSERT INTO c VALUES (CASE WHEN {threadid} % 2 = 0 THEN ({i} * 2) ELSE -1 - {i} END);
+----
+foreign key
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
+----
+0
+
+# single-row parent deletes: even threads referenced keys, odd threads unreferenced keys
+concurrentloop threadid 0 8
+
+loop i 0 2000
+
+statement maybe
+DELETE FROM p WHERE id = (CASE WHEN {threadid} % 2 = 0 THEN ({threadid} * 4000 + {i}) * 2 ELSE ({threadid} * 4000 + {i}) * 2 + 1 END) % 200000;
+----
+still referenced
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
+----
+0

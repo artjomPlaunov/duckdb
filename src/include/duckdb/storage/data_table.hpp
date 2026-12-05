@@ -339,9 +339,11 @@ private:
 	void VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
 	                         const BoundConstraint &constraint);
 
-	//! Probes and appends the new rows to the unique indexes in row order; returns the first conflict
+	//! Probes and appends the new rows to the unique indexes in row order; returns the first conflict, and the first
+	//! row id of its vector in error_row
 	ErrorData VerifyStatementUniqueKeys(ClientContext &context, LocalTableStorage &storage,
-	                                    const LocalRowRanges &new_rows, optional_ptr<DataChunk> new_rows_chunk);
+	                                    const LocalRowRanges &new_rows, optional_ptr<DataChunk> new_rows_chunk,
+	                                    row_t &error_row);
 
 	void InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
 	                              const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row);

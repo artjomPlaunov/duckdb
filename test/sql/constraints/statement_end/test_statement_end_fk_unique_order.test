@@ -1,0 +1,30 @@
+# name: test/sql/constraints/statement_end/test_statement_end_fk_unique_order.test
+# description: A missing parent key in an earlier vector is reported before a unique conflict in a later one
+# group: [statement_end]
+
+statement ok
+CREATE TABLE p (id INT PRIMARY KEY);
+
+statement ok
+INSERT INTO p SELECT range FROM range(5000);
+
+statement ok
+CREATE TABLE cu (id INT PRIMARY KEY, pid INT REFERENCES p (id));
+
+statement ok
+INSERT INTO cu VALUES (1, 1);
+
+statement error
+INSERT INTO cu VALUES (1, 99999);
+----
+<REGEX>:Constraint Error:.*Duplicate key "id: 1".*
+
+statement error
+INSERT INTO cu SELECT range, CASE WHEN range = 3000 THEN 99999 ELSE 1 END FROM range(2, 5000) UNION ALL SELECT 1, 1;
+----
+<REGEX>:Constraint Error:.*key "pid: 99999" does not exist.*
+
+query I
+SELECT count(*) FROM cu
+----
+1
