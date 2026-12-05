@@ -84,15 +84,35 @@ vector<StorageIndex> GetColumnIds(const vector<PhysicalIndex> &columns) {
 	return result;
 }
 
+//! The catalog as the transaction sees it: its snapshot and its own changes
 CatalogTransaction GetPartnerTransaction(DuckTransaction &transaction, DuckTableEntry &entry) {
-	// the newest version, as an ALTER committed after the snapshot moves the rows
-	CatalogTransaction catalog_transaction(entry.ParentCatalog().GetDatabase(), transaction.GetTransactionId(),
-	                                       VisibilityBound::AllCommitted());
+	auto view = transaction.GetSnapshotView();
+	CatalogTransaction catalog_transaction(entry.ParentCatalog().GetDatabase(), view.transaction_id,
+	                                       view.visibility_bound);
 	catalog_transaction.transaction = &transaction;
 	return catalog_transaction;
 }
 
-//! The other table of the foreign key, as the live rows see it: committed or the transaction's own (nullptr if none)
+//! The version of a table that holds its committed rows: the newest committed version of the same table (an ALTER
+//! committed after the snapshot moves the rows), nullptr if the table was dropped since
+optional_ptr<DuckTableEntry> GetCommittedVersion(DuckTransaction &transaction, DuckTableEntry &table) {
+	CatalogTransaction catalog_transaction(table.ParentCatalog().GetDatabase(), transaction.GetTransactionId(),
+	                                       VisibilityBound::AllCommitted());
+	catalog_transaction.transaction = &transaction;
+	auto newest = table.ParentSchema().GetEntry(catalog_transaction, CatalogType::TABLE_ENTRY, table.name);
+	// a table of the same name that was created since is another table
+	if (newest && newest->type == CatalogType::TABLE_ENTRY &&
+	    newest->Cast<DuckTableEntry>().GetStorage().GetDataTableInfo().get() ==
+	        table.GetStorage().GetDataTableInfo().get()) {
+		return newest->Cast<DuckTableEntry>();
+	}
+	if (!table.GetStorage().IsMainTable()) {
+		return nullptr;
+	}
+	return table;
+}
+
+//! The other table of the foreign key, as the transaction sees it (nullptr if none)
 optional_ptr<DuckTableEntry> TryGetPartner(DuckTransaction &transaction, DuckTableEntry &entry,
                                            const ForeignKeyInfo &foreign_key) {
 	auto partner = entry.ParentSchema().GetEntry(GetPartnerTransaction(transaction, entry), CatalogType::TABLE_ENTRY,
@@ -116,7 +136,8 @@ DuckTableEntry &GetPartner(DuckTransaction &transaction, DuckTableEntry &entry, 
 	if (!partner) {
 		ThrowMissingPartner(transaction, entry, foreign_key);
 	}
-	// the key columns of a foreign key cannot be dropped, moved, renamed or retyped: the keys fit every version
+	// the key columns of a foreign key cannot be dropped, moved, renamed or retyped: the keys fit every version of
+	// the same table
 	auto &partner_keys =
 	    foreign_key.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE ? foreign_key.pk_keys : foreign_key.fk_keys;
 	for (auto &key : partner_keys) {
@@ -170,10 +191,9 @@ shared_ptr<LocalTableStorage> GetLocalStorage(DuckTransaction &transaction, Data
 	return storage;
 }
 
-//! Marks the keys that a live row of the table holds: a committed one that is live, or one of the transaction's own
-void MarkLiveKeys(DuckTransaction &transaction, DuckTableEntry &table, const ForeignKeyInfo &foreign_key,
-                  ForeignKeyType side, DataChunk &keys, vector<bool> &found) {
-	auto &data_table = table.GetStorage();
+//! Marks the keys that a live committed row of the table holds
+void MarkCommittedKeys(DuckTransaction &transaction, DataTable &data_table, const ForeignKeyInfo &foreign_key,
+                       ForeignKeyType side, DataChunk &keys, vector<bool> &found) {
 	auto index = GetForeignKeyIndex(data_table.GetDataTableInfo()->GetIndexes(), foreign_key, side);
 	if (index->IsUnique()) {
 		// the version reads run outside of the index lock: a unique key has few row ids
@@ -198,7 +218,18 @@ void MarkLiveKeys(DuckTransaction &transaction, DuckTableEntry &table, const For
 			return !found[i];
 		});
 	}
-	auto storage = GetLocalStorage(transaction, data_table);
+}
+
+//! Marks the keys that a live row of the table (the transaction's version) holds: a committed one that is live, or
+//! one of the transaction's own
+void MarkLiveKeys(DuckTransaction &transaction, DuckTableEntry &table, const ForeignKeyInfo &foreign_key,
+                  ForeignKeyType side, DataChunk &keys, vector<bool> &found) {
+	auto committed = GetCommittedVersion(transaction, table);
+	if (committed) {
+		MarkCommittedKeys(transaction, committed->GetStorage(), foreign_key, side, keys, found);
+	}
+	// the own rows are in the local storage of the transaction's version
+	auto storage = GetLocalStorage(transaction, table.GetStorage());
 	if (!storage || std::all_of(found.begin(), found.end(), [](bool value) { return value; })) {
 		return;
 	}
@@ -680,6 +711,10 @@ void ForeignKeyCheck::VerifyCommit(ClientContext &context, DuckTransaction &tran
 	for (auto &storage : transaction.GetLocalStorage().GetStorages()) {
 		auto entry = storage->table_entry.load();
 		if (storage->is_dropped || !entry) {
+			continue;
+		}
+		if (!storage->table_ref.get().IsMainTable()) {
+			// another transaction dropped or altered the table: the commit fails on that conflict
 			continue;
 		}
 		// the statements checked the keys against everything committed before the transaction started

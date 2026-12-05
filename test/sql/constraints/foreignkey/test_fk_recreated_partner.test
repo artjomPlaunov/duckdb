@@ -1,0 +1,88 @@
+# name: test/sql/constraints/foreignkey/test_fk_recreated_partner.test
+# description: A partner table that another transaction dropped and recreated with another layout
+# group: [foreignkey]
+
+# at commit
+statement ok
+CREATE TABLE p (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INT REFERENCES p (id));
+
+statement ok
+INSERT INTO p VALUES (1), (2);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO c VALUES (1);
+
+statement ok con2
+DROP TABLE c;
+
+statement ok con2
+DROP TABLE p;
+
+statement ok con2
+CREATE TABLE p (id VARCHAR PRIMARY KEY);
+
+statement ok con2
+INSERT INTO p VALUES ('x'), ('y');
+
+statement ok con2
+DELETE FROM p WHERE id = 'y';
+
+statement error con1
+COMMIT
+----
+Transaction conflict
+
+statement ok con2
+SELECT * FROM p
+
+statement ok
+DROP TABLE p
+
+statement ok
+CREATE TABLE p (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INT REFERENCES p (id));
+
+statement ok
+INSERT INTO p VALUES (1), (2);
+
+# at the statement
+
+# the statement of con1 runs against its snapshot after the drop
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT * FROM c
+
+statement ok con2
+DROP TABLE c;
+
+statement ok con2
+DROP TABLE p;
+
+statement ok con2
+CREATE TABLE p (a VARCHAR, id VARCHAR PRIMARY KEY);
+
+statement ok con2
+CREATE TABLE c (z VARCHAR, pid VARCHAR REFERENCES p (id));
+
+statement ok con2
+INSERT INTO p VALUES ('a', 'x');
+
+statement maybe con1
+INSERT INTO c VALUES (1);
+----
+
+statement ok con1
+ROLLBACK
+
+statement ok con2
+SELECT * FROM p

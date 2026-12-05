@@ -54,7 +54,7 @@ SELECT pid FROM c2
 ----
 1
 
-# the rename commits after the delete statement
+# the rename commits after the delete statement, in the snapshot the partner has its old name
 statement ok
 CREATE TABLE p2 (id INTEGER PRIMARY KEY);
 
@@ -76,10 +76,14 @@ DELETE FROM p2 WHERE id = 2
 statement ok con2
 ALTER TABLE d RENAME TO d2
 
+statement ok con2
+INSERT INTO d2 VALUES (2)
+
+# the renamed table is the same table: its new row references the removed key
 statement error con1
 COMMIT
 ----
-<REGEX>:.*Table with name d does not exist.*
+<REGEX>:.*key "pid: 2" is still referenced.*
 
 query I
 SELECT id FROM p2 ORDER BY id

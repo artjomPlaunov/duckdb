@@ -1,0 +1,80 @@
+# name: test/sql/constraints/foreignkey/test_fk_concurrent_alter_own_child.test
+# description: An own child row is found after another transaction altered the child table
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE p (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INT REFERENCES p (id));
+
+statement ok
+INSERT INTO p VALUES (1), (2), (3);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO c VALUES (1);
+
+statement ok con2
+ALTER TABLE c ADD COLUMN z INT;
+
+statement error con1
+DELETE FROM p WHERE id = 1;
+----
+still referenced
+
+statement maybe con1
+COMMIT
+----
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
+----
+0
+# delete without the error expectation: does the commit keep the orphan
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO c VALUES (1);
+
+statement ok con2
+ALTER TABLE c ADD COLUMN z INT;
+
+statement maybe con1
+DELETE FROM p WHERE id = 1;
+----
+
+statement maybe con1
+COMMIT
+----
+
+query II
+SELECT (SELECT count(*) FROM c), (SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p))
+----
+1	0
+
+# own parent row, another transaction alters the parent, then a child of it
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO p VALUES (5);
+
+statement ok con2
+ALTER TABLE p ADD COLUMN y INT;
+
+statement maybe con1
+INSERT INTO c (pid) VALUES (5);
+----
+
+statement maybe con1
+COMMIT
+----
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
+----
+0
