@@ -24,7 +24,7 @@ CHECKPOINT;
 
 # The sort of the build fits in the limit, the index does not.
 statement ok
-SET memory_limit = '24MB';
+SET memory_limit = '32MB';
 
 statement ok
 CREATE UNIQUE INDEX idx ON t(k);

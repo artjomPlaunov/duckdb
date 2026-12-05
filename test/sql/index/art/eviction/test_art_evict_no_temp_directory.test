@@ -23,25 +23,16 @@ statement ok
 CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
 
 statement ok
-CREATE TABLE t (k VARCHAR PRIMARY KEY);
-
-statement ok
-INSERT INTO t SELECT key(range) FROM range(10000);
-
-statement ok
 CREATE TABLE big AS SELECT range AS i, key(range) AS s FROM range(200000);
 
 statement ok
 CHECKPOINT;
 
 statement ok
-SET index_scan_percentage = 1.0;
+CREATE TABLE t (k VARCHAR PRIMARY KEY);
 
-# Load the index.
-query I
-SELECT count(*) FROM t WHERE k >= key(0);
-----
-10000
+statement ok
+INSERT INTO t SELECT key(range) FROM range(10000);
 
 statement ok
 SET memory_limit = '8MB';

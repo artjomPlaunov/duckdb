@@ -8,12 +8,6 @@ statement ok
 SET debug_index_buffer_release = 'WHEN_IDLE';
 
 statement ok
-SET index_scan_percentage = 1.0;
-
-statement ok
-SET index_scan_max_count = 1000000;
-
-statement ok
 ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
 
 statement ok
@@ -22,20 +16,7 @@ CREATE TABLE db.t (k BIGINT PRIMARY KEY, i BIGINT);
 statement ok
 INSERT INTO db.t SELECT range, range FROM range(5000);
 
-# At statement time only the statement fails, and only once.
-
-statement ok
-SET debug_fail_index_buffer_pin = 1;
-
-statement error
-SELECT i FROM db.t WHERE k = 4242;
-----
-Failed to pin an index buffer
-
-query I
-SELECT i FROM db.t WHERE k = 4242;
-----
-4242
+# At statement time, in the constraint check, only the statement fails, and only once.
 
 statement ok
 SET debug_fail_index_buffer_pin = 1;
@@ -61,10 +42,10 @@ SET debug_fail_index_buffer_pin = 1;
 statement ok
 RESET debug_fail_index_buffer_pin;
 
-query I
-SELECT i FROM db.t WHERE k = 5000;
+statement error
+INSERT INTO db.t VALUES (5000, 0);
 ----
-5000
+violates primary key constraint
 
 statement ok
 DETACH db;

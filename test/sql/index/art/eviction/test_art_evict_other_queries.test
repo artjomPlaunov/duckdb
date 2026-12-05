@@ -29,19 +29,13 @@ statement ok
 CREATE TABLE big AS SELECT range AS i, key(range) AS s FROM range(400000);
 
 statement ok
+CHECKPOINT;
+
+statement ok
 CREATE TABLE t (k VARCHAR PRIMARY KEY, i BIGINT);
 
 statement ok
 INSERT INTO t SELECT key(range), range FROM range(100000);
-
-statement ok
-CHECKPOINT;
-
-# Load the index.
-query I
-SELECT count(*) FROM t WHERE k >= key(0);
-----
-100000
 
 statement ok
 SET memory_limit = '24MB';
@@ -62,7 +56,18 @@ SELECT memory_usage_bytes > 12 * 1024 * 1024, temporary_storage_bytes FROM duckd
 ----
 true	0
 
-# The aggregate does not fit next to the index.
+# The aggregate does not fit next to the index: with the release switched off, it fails.
+statement ok
+SET debug_index_buffer_release = 'NEVER';
+
+statement error
+SELECT count(*) FROM (SELECT DISTINCT i FROM big);
+----
+Out of Memory Error
+
+statement ok
+RESET debug_index_buffer_release;
+
 query I
 SELECT count(*) FROM (SELECT DISTINCT i FROM big);
 ----
@@ -82,17 +87,3 @@ statement error
 INSERT INTO t VALUES (key(99999), 0);
 ----
 violates primary key constraint
-
-# With the release switched off, the aggregate fails next to the loaded index.
-statement ok
-SET debug_index_buffer_release = 'NEVER';
-
-query I
-SELECT count(*) FROM t WHERE k >= key(0);
-----
-100000
-
-statement error
-SELECT count(*) FROM (SELECT DISTINCT i FROM big);
-----
-Out of Memory Error

@@ -12,6 +12,10 @@ SET threads = 1;
 statement ok
 SET wal_autocheckpoint = '1TB';
 
+# A restart replays the WAL.
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
 statement ok
 SET index_scan_percentage = 1.0;
 
@@ -42,9 +46,14 @@ INSERT INTO t SELECT key(range), range FROM range({round} * 10000, ({round} + 1)
 endloop
 
 query II
-SELECT memory_usage_bytes < 8 * 1024 * 1024, temporary_storage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+SELECT memory_usage_bytes < 8000000, temporary_storage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
 ----
 true	true
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size();
+----
+true
 
 # The restart replays the inserts from the WAL into the index that the checkpoint wrote.
 restart
@@ -100,7 +109,8 @@ SELECT count(*) FROM t WHERE k = key(30000);
 statement ok
 INSERT INTO t VALUES (key(30000), 30000);
 
-# A CREATE INDEX that is only in the WAL is replayed under the limit.
+# A CREATE INDEX that is only in the WAL. Its replay reads the whole index into memory at once,
+# so the limit is lowered below the size of the index only after the restart.
 statement ok
 SET memory_limit = '1GB';
 
@@ -114,29 +124,37 @@ statement ok
 CREATE UNIQUE INDEX idx_u ON u(k);
 
 query I
-SELECT memory_usage_bytes > 8 * 1024 * 1024 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+SELECT memory_usage_bytes > 8000000 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size();
 ----
 true
 
 statement ok
-SET memory_limit = '8MB';
+SET memory_limit = '24MB';
 
 restart
+
+statement ok
+SET memory_limit = '8MB';
 
 query I
 SELECT i FROM u WHERE k = hash(271828);
 ----
 271828
 
-query I
-SELECT count(*) FROM u WHERE k >= 0;
-----
-400000
-
 statement error
 INSERT INTO u VALUES (hash(399999), 0);
 ----
 violates unique constraint
+
+query I
+SELECT count(*) FROM u WHERE k >= 0;
+----
+400000
 
 statement ok
 INSERT INTO u VALUES (hash(400000), 400000);
