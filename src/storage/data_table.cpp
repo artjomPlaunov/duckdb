@@ -1023,25 +1023,24 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, StatementCons
 	}
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto storage = transaction.GetLocalStorage().GetStorage(*this);
-	ErrorData unique_error;
-	row_t unique_error_row = 0;
+	UniqueKeyConflict unique_conflict;
 	if (storage) {
 		auto append_key = storage->LockAppend();
 		auto new_rows_chunk = state.TakeNewRowsChunk(storage->deleted_rows);
 		// the unique check fills the local unique indexes first: both foreign key sides read the own rows there
-		unique_error = VerifyStatementUniqueKeys(context, *storage, new_rows, new_rows_chunk.get(), unique_error_row);
+		unique_conflict = VerifyStatementUniqueKeys(context, *storage, new_rows, new_rows_chunk.get());
 	}
 	// a removed referenced key is reported first, then the first new row with a unique or missing parent key (the
 	// unique key first within a vector)
 	if (deleted_rows) {
 		ForeignKeyCheck::VerifyRemovedKeys(context, *deleted_rows);
 	}
-	if (unique_error.HasError()) {
+	if (unique_conflict.error.HasError()) {
 		// a missing parent key before the vector of the unique conflict is reported instead
 		LocalRowRanges earlier_rows;
 		for (auto &range : new_rows) {
-			if (range.first < unique_error_row) {
-				earlier_rows.emplace_back(range.first, MinValue(range.second, unique_error_row));
+			if (range.first < unique_conflict.first_row) {
+				earlier_rows.emplace_back(range.first, MinValue(range.second, unique_conflict.first_row));
 			}
 		}
 		new_rows = std::move(earlier_rows);
@@ -1053,20 +1052,21 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, StatementCons
 			    return missing_parent_keys || foreign_key.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE;
 		    });
 	}
-	if (unique_error.HasError()) {
-		unique_error.Throw();
+	if (unique_conflict.error.HasError()) {
+		unique_conflict.error.Throw();
 	}
 }
 
-ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTableStorage &storage,
-                                               const LocalRowRanges &new_rows, optional_ptr<DataChunk> new_rows_chunk,
-                                               row_t &error_row) {
+DataTable::UniqueKeyConflict DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTableStorage &storage,
+                                                                  const LocalRowRanges &new_rows,
+                                                                  optional_ptr<DataChunk> new_rows_chunk) {
 	auto &local_indexes = storage.GetAppendIndexes();
 	const bool probe_shared = HasUniqueIndexes();
 	const bool append_local = !local_indexes.Empty();
 	if (new_rows.empty() || (!probe_shared && !append_local)) {
-		return ErrorData();
+		return UniqueKeyConflict();
 	}
+	row_t error_row = 0;
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto flush_key = storage.LockShared();
 
@@ -1160,10 +1160,10 @@ ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTabl
 		scanned.data.back().Reference(row_ids);
 		scanned.CheckCardinality(count);
 		verify_rows(scanned);
-		return first_error;
+		return UniqueKeyConflict {std::move(first_error), error_row};
 	}
 	storage.ScanRows(context.GetContext(), transaction, *flush_key, new_rows, column_ids, verify_rows);
-	return first_error;
+	return UniqueKeyConflict {std::move(first_error), error_row};
 }
 
 void DataTable::AppendLock(DuckTransaction &transaction, TableAppendState &state) {
