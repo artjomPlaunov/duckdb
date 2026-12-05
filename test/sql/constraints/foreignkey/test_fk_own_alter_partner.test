@@ -1,0 +1,58 @@
+# name: test/sql/constraints/foreignkey/test_fk_own_alter_partner.test
+# description: The foreign key checks read the partner table as the transaction's own ALTER left it
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INTEGER REFERENCES p (id));
+
+statement ok
+INSERT INTO p VALUES (1), (2);
+
+# the child row is in the storage of the altered child table
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE c ADD COLUMN x INTEGER
+
+statement ok
+INSERT INTO c VALUES (1, 10)
+
+statement error
+DELETE FROM p WHERE id = 1
+----
+<REGEX>:Constraint Error:.*key "pid: 1" is still referenced.*
+
+statement ok
+ROLLBACK
+
+# the parent row is in the storage of the altered parent table
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE p ADD COLUMN x INTEGER
+
+statement ok
+INSERT INTO p VALUES (3, 10)
+
+statement ok
+INSERT INTO c VALUES (3)
+
+statement ok
+COMMIT
+
+query I
+SELECT pid FROM c
+----
+3
+
+query II
+SELECT id, x FROM p ORDER BY id
+----
+1	NULL
+2	NULL
+3	10

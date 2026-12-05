@@ -24,8 +24,11 @@ statement ok
 INSERT INTO tbl_list SELECT range + 10, [(range + 10) || ' payload'] FROM range(3000);
 
 # The keys are probed in the index at the end of the statement, so shifting them across chunks works.
-statement ok
-UPDATE tbl_list SET id = id + 1 RETURNING id, payload;
+query IIII
+WITH updated AS (UPDATE tbl_list SET id = id + 1 RETURNING id, payload)
+SELECT count(*), min(id), max(id), count(*) FILTER (WHERE payload[1] = (id - 1) || ' payload') FROM updated;
+----
+3005	6	3010	3000
 
 query III
 SELECT count(*), min(id), max(id) FROM tbl_list;

@@ -1,0 +1,48 @@
+# name: test/sql/constraints/foreignkey/test_fk_self_reference_key_update.test
+# description: Updating the keys of a self-referencing table reports the first removed key that is still referenced
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE s (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES s (id));
+
+statement ok
+INSERT INTO s SELECT i, CASE WHEN i = 0 THEN 2500 END FROM range(3000) t(i);
+
+# the update spans two chunks: the row that references 2500 is in the first
+statement error
+UPDATE s SET id = id + 10000;
+----
+<REGEX>:Constraint Error:.*key "parent: 2500" is still referenced.*
+
+statement ok
+BEGIN
+
+statement error
+UPDATE s SET id = id + 10000;
+----
+<REGEX>:Constraint Error:.*key "parent: 2500" is still referenced.*
+
+statement ok
+ROLLBACK
+
+query III
+SELECT count(*), min(id), max(id) FROM s
+----
+3000	0	2999
+
+statement ok
+CREATE TABLE s2 (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES s2 (id));
+
+statement ok
+INSERT INTO s2 VALUES (0, 1), (1, NULL);
+
+statement error
+UPDATE s2 SET id = id + 10000;
+----
+<REGEX>:Constraint Error:.*key "parent: 1" is still referenced.*
+
+query II
+SELECT id, parent FROM s2 ORDER BY id
+----
+0	1
+1	NULL
