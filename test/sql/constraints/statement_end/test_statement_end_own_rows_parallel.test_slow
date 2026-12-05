@@ -14,7 +14,7 @@ CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
 foreach preserve_order true false
 
 statement ok
-SET preserve_insertion_order = ${preserve_order};
+SET preserve_insertion_order = {preserve_order};
 
 # the merged row groups of the insert, then a key shift over them
 statement ok

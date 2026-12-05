@@ -1,0 +1,75 @@
+# name: test/sql/constraints/foreignkey/test_fk_per_chunk_paths.test
+# description: The foreign keys of the per-chunk paths: a shared transaction, and the conflict actions of a child table
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE p (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (id INT PRIMARY KEY, pid INT REFERENCES p (id));
+
+statement ok
+INSERT INTO p VALUES (1), (2);
+
+statement ok
+INSERT INTO c VALUES (1, 1);
+
+# a shared transaction checks every chunk
+statement ok
+BEGIN
+
+statement ok
+SELECT share_transaction() IS NOT NULL
+
+statement error
+INSERT INTO c VALUES (2, 99)
+----
+<REGEX>:Constraint Error:.*key "id: 99" does not exist.*
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+SELECT share_transaction() IS NOT NULL
+
+statement error
+DELETE FROM p WHERE id = 1
+----
+<REGEX>:Constraint Error:.*key "pid: 1" is still referenced.*
+
+statement ok
+ROLLBACK
+
+# the conflict actions of a child table insert or update a row to a missing parent
+statement error
+INSERT INTO c VALUES (1, 99) ON CONFLICT DO UPDATE SET pid = excluded.pid
+----
+<REGEX>:Constraint Error:.*key "id: 99" does not exist.*
+
+statement error
+INSERT INTO c VALUES (3, 99) ON CONFLICT DO UPDATE SET pid = excluded.pid
+----
+<REGEX>:Constraint Error:.*key "id: 99" does not exist.*
+
+statement error
+INSERT OR REPLACE INTO c VALUES (1, 99)
+----
+<REGEX>:Constraint Error:.*key "id: 99" does not exist.*
+
+statement error
+MERGE INTO c USING (VALUES (1, 99)) s(id, pid) ON c.id = s.id WHEN MATCHED THEN UPDATE SET pid = s.pid
+----
+<REGEX>:Constraint Error:.*key "id: 99" does not exist.*
+
+statement error
+MERGE INTO c USING (VALUES (4, 99)) s(id, pid) ON c.id = s.id WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.pid)
+----
+<REGEX>:Constraint Error:.*key "id: 99" does not exist.*
+
+query II
+SELECT id, pid FROM c ORDER BY id
+----
+1	1

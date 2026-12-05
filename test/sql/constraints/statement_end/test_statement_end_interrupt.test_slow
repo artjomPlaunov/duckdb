@@ -1,5 +1,5 @@
 # name: test/sql/constraints/statement_end/test_statement_end_interrupt.test_slow
-# description: The statement-end key checks stop when the query times out
+# description: A statement with statement-end key checks that times out (in its sink or its checks) leaves no rows
 # group: [statement_end]
 
 statement ok

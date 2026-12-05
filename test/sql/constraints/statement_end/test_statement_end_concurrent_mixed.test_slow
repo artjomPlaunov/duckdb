@@ -5,7 +5,7 @@
 require skip_reload
 
 statement ok
-ATTACH '__TEST_DIR__/statement_end_concurrent_mixed.db' AS db;
+ATTACH '{TEST_DIR}/statement_end_concurrent_mixed.db' AS db;
 
 statement ok
 USE db;

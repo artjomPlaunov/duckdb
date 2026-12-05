@@ -1,4 +1,4 @@
-# name: test/sql/constraints/statement_end/test_statement_end_fk_parallel_delete.test
+# name: test/sql/constraints/statement_end/test_statement_end_fk_parallel_delete.test_slow
 # description: Referenced rows of the transaction that several threads delete or rewrite in one statement
 # group: [statement_end]
 

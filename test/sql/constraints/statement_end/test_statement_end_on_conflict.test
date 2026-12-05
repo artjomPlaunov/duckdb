@@ -1,5 +1,5 @@
 # name: test/sql/constraints/statement_end/test_statement_end_on_conflict.test
-# description: ON CONFLICT and INSERT OR REPLACE keep resolving their conflicts per chunk
+# description: ON CONFLICT and INSERT OR REPLACE (bound to MERGE INTO) resolve their conflicts with the rows of the statement
 # group: [statement_end]
 
 statement ok
@@ -8,7 +8,7 @@ SET threads = 4;
 foreach preserve_order true false
 
 statement ok
-SET preserve_insertion_order = ${preserve_order};
+SET preserve_insertion_order = {preserve_order};
 
 statement ok
 CREATE OR REPLACE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);

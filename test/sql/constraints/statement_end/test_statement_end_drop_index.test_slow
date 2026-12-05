@@ -15,15 +15,15 @@ concurrentloop i 0 2
 loop j 0 20
 
 statement maybe
-CREATE UNIQUE INDEX idx_${i} ON t(id);
+CREATE UNIQUE INDEX idx_{i} ON t(id);
 ----
 
 statement maybe
-INSERT INTO t SELECT r + ${i} * 100000000 + ${j} * 1000000, r + ${i} * 100000000 + ${j} * 1000000 FROM range(150000) r(r);
+INSERT INTO t SELECT r + {i} * 100000000 + {j} * 1000000, r + {i} * 100000000 + {j} * 1000000 FROM range(150000) r(r);
 ----
 
 statement maybe
-DROP INDEX IF EXISTS idx_${i};
+DROP INDEX IF EXISTS idx_{i};
 ----
 
 endloop

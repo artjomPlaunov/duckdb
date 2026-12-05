@@ -132,3 +132,38 @@ query I
 SELECT count(*) FROM c4
 ----
 1
+
+# the child table is renamed and a new table takes its name: the commit check reads the renamed one
+statement ok
+CREATE TABLE p5 (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE d (pid INT REFERENCES p5 (id));
+
+statement ok
+INSERT INTO p5 VALUES (1);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM p5 WHERE id = 1
+
+statement ok con2
+ALTER TABLE d RENAME TO d2
+
+statement ok con2
+CREATE TABLE d (pid INT)
+
+statement ok con2
+INSERT INTO d2 VALUES (1)
+
+statement error con1
+COMMIT
+----
+<REGEX>:Constraint Error:.*key "pid: 1" is still referenced.*
+
+query I
+SELECT count(*) FROM d2 WHERE pid NOT IN (SELECT id FROM p5)
+----
+0

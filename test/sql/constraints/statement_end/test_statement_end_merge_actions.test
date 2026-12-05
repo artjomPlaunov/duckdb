@@ -1,0 +1,85 @@
+# name: test/sql/constraints/statement_end/test_statement_end_merge_actions.test
+# description: The keys of every action of a MERGE INTO are checked at its end, and of every operator of a DML CTE
+# group: [statement_end]
+
+statement ok
+CREATE TABLE u (id INT PRIMARY KEY, k INT UNIQUE);
+
+statement ok
+INSERT INTO u VALUES (1, 10), (2, 20);
+
+# a duplicate key in the update action, then in the insert action
+statement error
+MERGE INTO u USING (VALUES (1), (3)) s(id) ON u.id = s.id
+WHEN MATCHED THEN UPDATE SET k = 20
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 30)
+----
+<REGEX>:Constraint Error:.*Duplicate key "k: 20".*
+
+statement error
+MERGE INTO u USING (VALUES (1), (3)) s(id) ON u.id = s.id
+WHEN MATCHED THEN UPDATE SET k = 11
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 20)
+----
+<REGEX>:Constraint Error:.*Duplicate key "k: 20".*
+
+statement ok
+CREATE TABLE p (id INT PRIMARY KEY, v INT);
+
+statement ok
+CREATE TABLE c (id INT PRIMARY KEY, pid INT REFERENCES p (id));
+
+statement ok
+INSERT INTO p VALUES (1, 0), (2, 0), (3, 0);
+
+statement ok
+INSERT INTO c VALUES (1, 1);
+
+# a missing parent key in the update action, then in the insert action
+statement error
+MERGE INTO c USING (VALUES (1), (5)) s(id) ON c.id = s.id
+WHEN MATCHED THEN UPDATE SET pid = 99
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 2)
+----
+<REGEX>:Constraint Error:.*key "id: 99" does not exist.*
+
+statement error
+MERGE INTO c USING (VALUES (1), (5)) s(id) ON c.id = s.id
+WHEN MATCHED THEN UPDATE SET pid = 2
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 99)
+----
+<REGEX>:Constraint Error:.*key "id: 99" does not exist.*
+
+# a removed referenced key in the delete action, then in the update action
+statement error
+MERGE INTO p USING (VALUES (1), (2)) s(id) ON p.id = s.id
+WHEN MATCHED AND p.id = 1 THEN DELETE
+WHEN MATCHED THEN UPDATE SET v = 1
+----
+<REGEX>:Constraint Error:.*key "pid: 1" is still referenced.*
+
+statement error
+MERGE INTO p USING (VALUES (1), (2)) s(id) ON p.id = s.id
+WHEN MATCHED AND p.id = 1 THEN UPDATE SET id = 100
+WHEN MATCHED THEN DELETE
+----
+<REGEX>:Constraint Error:.*key "pid: 1" is still referenced.*
+
+query II
+SELECT (SELECT count(*) FROM u), (SELECT count(*) FROM p)
+----
+2	3
+
+# two operators of a DML CTE on one table each check their own rows
+statement ok
+WITH d AS (INSERT INTO p VALUES (10, 0), (11, 0) RETURNING id) INSERT INTO c SELECT id, id FROM d
+
+statement error
+WITH d AS (INSERT INTO p VALUES (20, 0) RETURNING id) INSERT INTO p SELECT id, 1 FROM d
+----
+<REGEX>:Constraint Error:.*Duplicate key "id: 20".*
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
+----
+0

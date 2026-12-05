@@ -90,3 +90,29 @@ TEST_CASE("Appenders report primary key conflicts", "[appender]") {
 	REQUIRE(CHECK_COLUMN(result, 1, {5000}));
 	REQUIRE(CHECK_COLUMN(result, 2, {5000}));
 }
+
+TEST_CASE("The internal appender checks the parent keys of every chunk", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE p(id INTEGER PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE c(pid INTEGER REFERENCES p(id))"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO p SELECT range FROM range(100)"));
+
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	con.context->RunFunctionInTransaction([&]() {
+		auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("c"));
+		InternalAppender appender(*con.context, table);
+		for (int32_t i = 0; i < 3000; i++) {
+			appender.BeginRow();
+			appender.Append<int32_t>(i == 2500 ? 99999 : i % 100);
+			appender.EndRow();
+		}
+		auto message = FlushError(appender);
+		REQUIRE(StringUtil::Contains(message, "key \"id: 99999\" does not exist in the referenced table"));
+	});
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	auto result = con.Query("SELECT count(*) FROM c");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+}

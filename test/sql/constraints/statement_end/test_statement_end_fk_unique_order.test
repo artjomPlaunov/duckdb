@@ -24,6 +24,12 @@ INSERT INTO cu SELECT range, CASE WHEN range = 3000 THEN 99999 ELSE 1 END FROM r
 ----
 <REGEX>:Constraint Error:.*key "id: 99999" does not exist.*
 
+# the same vector holds a missing parent key and, after it, a duplicate key: the unique key is reported first
+statement error
+INSERT INTO cu VALUES (2, 99999), (1, 1);
+----
+<REGEX>:Constraint Error:.*Duplicate key "id: 1".*
+
 query I
 SELECT count(*) FROM cu
 ----

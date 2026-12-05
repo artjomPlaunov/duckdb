@@ -1,4 +1,4 @@
-# name: test/sql/constraints/statement_end/test_statement_end_fk_self_reference.test
+# name: test/sql/constraints/statement_end/test_statement_end_fk_self_reference.test_slow
 # description: The rows of a statement can reference each other, also across chunks and threads
 # group: [statement_end]
 
