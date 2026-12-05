@@ -69,9 +69,6 @@ public:
 
 	//! Throws if a live child row references a key of the deleted rows that no live row holds again
 	static void VerifyRemovedKeys(ClientContext &context, StatementDeletedRows &deleted_rows);
-	//! The same for the committed rows that the transaction deleted from the table of the storage
-	static void VerifyRemovedKeys(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
-	                              const PartnerFilter &filter);
 	//! Whether a non-NULL key of the chunk (in the layout of the child table) has no live parent
 	static bool HasMissingParentKeys(ClientContext &context, DuckTableEntry &child, const ForeignKeyInfo &foreign_key,
 	                                 DataChunk &chunk);
@@ -84,6 +81,11 @@ public:
 	//! The check of a commit, against the parents removed and children added by commits since the start: throws if
 	//! a new row references a missing key or a live row a removed one; needs the commit lock
 	static void VerifyCommit(ClientContext &context, DuckTransaction &transaction);
+
+private:
+	//! The commit check of the committed rows that the transaction deleted from the table of the storage
+	static void VerifyRemovedKeys(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
+	                              const PartnerFilter &filter);
 };
 
 } // namespace duckdb
