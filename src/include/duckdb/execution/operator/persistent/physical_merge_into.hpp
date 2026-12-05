@@ -145,9 +145,6 @@ public:
 		return parallel;
 	}
 
-	//! The sink finalize of a DML operator: an action of a MERGE INTO hands its statement state to the MERGE INTO
-	static void FinalizeStatementState(optional_ptr<const PhysicalMergeInto> merge_into,
-	                                   optional_ptr<StatementConstraintState> state);
 	//! The end of the statement of a DML operator, before any row is returned: verifies its keys (once for all the
 	//! actions of a MERGE INTO)
 	static void VerifyStatementState(ClientContext &context, optional_ptr<const PhysicalMergeInto> merge_into,

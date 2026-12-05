@@ -304,18 +304,18 @@ public:
 	ColumnDataLocalScanState local_scan_state;
 };
 
+optional_ptr<StatementConstraintState> PhysicalDelete::GetStatementState() const {
+	if (!sink_state) {
+		return nullptr;
+	}
+	return sink_state->Cast<DeleteGlobalState>().statement_state.get();
+}
+
 unique_ptr<GlobalSourceState> PhysicalDelete::GetGlobalSourceState(ClientContext &context) const {
 	// the end of the statement: before any row is returned
 	auto &g = sink_state->Cast<DeleteGlobalState>();
 	PhysicalMergeInto::VerifyStatementState(context, merge_into, g.statement_state.get());
 	return make_uniq<DeleteSourceState>(*this);
-}
-
-SinkFinalizeType PhysicalDelete::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
-                                          OperatorSinkFinalizeInput &input) const {
-	auto &g = input.global_state.Cast<DeleteGlobalState>();
-	PhysicalMergeInto::FinalizeStatementState(merge_into, g.statement_state.get());
-	return SinkFinalizeType::READY;
 }
 
 unique_ptr<LocalSourceState> PhysicalDelete::GetLocalSourceState(ExecutionContext &, GlobalSourceState &) const {

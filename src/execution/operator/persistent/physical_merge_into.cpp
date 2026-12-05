@@ -395,8 +395,6 @@ public:
 	//! The result pipelines of the actions can initialize their sources, which verify, concurrently
 	mutex verify_lock;
 	bool verified = false;
-	//! The statement states of the actions (owned by their sink states), verified together
-	vector<reference<StatementConstraintState>> statement_states;
 	//! The exchange of every action - NULL for actions that have no operator to push data into
 	vector<shared_ptr<PipelineBroadcastExchange>> exchanges;
 	atomic<idx_t> merged_count;
@@ -590,16 +588,6 @@ SinkFinalizeType PhysicalMergeInto::Finalize(Pipeline &pipeline, Event &event, C
 //===--------------------------------------------------------------------===//
 // Source
 //===--------------------------------------------------------------------===//
-void PhysicalMergeInto::FinalizeStatementState(optional_ptr<const PhysicalMergeInto> merge_into,
-                                               optional_ptr<StatementConstraintState> state) {
-	if (!merge_into || !state) {
-		return;
-	}
-	auto &g = merge_into->sink_state->Cast<MergeIntoGlobalState>();
-	lock_guard<mutex> guard(g.verify_lock);
-	g.statement_states.push_back(*state);
-}
-
 void PhysicalMergeInto::VerifyStatementState(ClientContext &context, optional_ptr<const PhysicalMergeInto> merge_into,
                                              optional_ptr<StatementConstraintState> state) {
 	if (merge_into) {
@@ -612,15 +600,42 @@ void PhysicalMergeInto::VerifyStatementState(ClientContext &context, optional_pt
 void PhysicalMergeInto::VerifyStatementConstraints(ClientContext &context) const {
 	auto &g = sink_state->Cast<MergeIntoGlobalState>();
 	lock_guard<mutex> guard(g.verify_lock);
-	if (g.verified || g.statement_states.empty()) {
+	if (g.verified) {
 		return;
 	}
-	auto &state = g.statement_states[0].get();
-	for (idx_t i = 1; i < g.statement_states.size(); i++) {
-		state.Combine(g.statement_states[i]);
-	}
-	state.table.GetStorage().VerifyStatementConstraints(context, state);
 	g.verified = true;
+	// the result pipelines depend on the action pipelines: every action's sink is finalized here
+	optional_ptr<StatementConstraintState> state;
+	for (auto &action : actions) {
+		if (!action->op) {
+			continue;
+		}
+		optional_ptr<StatementConstraintState> action_state;
+		switch (action->op->type) {
+		case PhysicalOperatorType::INSERT:
+			action_state = action->op->Cast<PhysicalInsert>().GetStatementState();
+			break;
+		case PhysicalOperatorType::UPDATE:
+			action_state = action->op->Cast<PhysicalUpdate>().GetStatementState();
+			break;
+		case PhysicalOperatorType::DELETE_OPERATOR:
+			action_state = action->op->Cast<PhysicalDelete>().GetStatementState();
+			break;
+		default:
+			break;
+		}
+		if (!action_state) {
+			continue;
+		}
+		if (state) {
+			state->Combine(*action_state);
+		} else {
+			state = action_state;
+		}
+	}
+	if (state) {
+		state->table.GetStorage().VerifyStatementConstraints(context, *state);
+	}
 }
 
 SourceResultType PhysicalMergeInto::GetDataInternal(ExecutionContext &context, DataChunk &chunk,

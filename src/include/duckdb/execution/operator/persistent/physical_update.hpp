@@ -16,6 +16,7 @@ namespace duckdb {
 class DataTable;
 class DuckTableEntry;
 class PhysicalMergeInto;
+class StatementConstraintState;
 
 //! Physically update data in a table
 class PhysicalUpdate : public PhysicalOperator {
@@ -48,6 +49,10 @@ public:
 	optional_ptr<const PhysicalMergeInto> merge_into;
 
 public:
+	//! The keys of this operator checked at the end of the statement (nullptr: per chunk)
+	optional_ptr<StatementConstraintState> GetStatementState() const;
+
+public:
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
 
 public:
@@ -67,8 +72,6 @@ public:
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override;
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override;
 	SinkCombineResultType Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const override;
-	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
-	                          OperatorSinkFinalizeInput &input) const override;
 
 	bool IsSink() const override {
 		return true;

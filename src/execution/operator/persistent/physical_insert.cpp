@@ -790,7 +790,6 @@ private:
 SinkFinalizeType PhysicalInsert::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                           OperatorSinkFinalizeInput &input) const {
 	auto &gstate = input.global_state.Cast<InsertGlobalState>();
-	PhysicalMergeInto::FinalizeStatementState(merge_into, gstate.statement_state.get());
 	if (gstate.unmerged_collections.empty()) {
 		return SinkFinalizeType::READY;
 	}
@@ -861,6 +860,13 @@ public:
 	idx_t total_rows;
 	atomic<idx_t> rows_scanned;
 };
+
+optional_ptr<StatementConstraintState> PhysicalInsert::GetStatementState() const {
+	if (!sink_state) {
+		return nullptr;
+	}
+	return sink_state->Cast<InsertGlobalState>().statement_state.get();
+}
 
 unique_ptr<GlobalSourceState> PhysicalInsert::GetGlobalSourceState(ClientContext &context) const {
 	// the end of the statement: before any row is returned

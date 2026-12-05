@@ -476,18 +476,18 @@ public:
 	atomic<idx_t> rows_scanned;
 };
 
+optional_ptr<StatementConstraintState> PhysicalUpdate::GetStatementState() const {
+	if (!sink_state) {
+		return nullptr;
+	}
+	return sink_state->Cast<UpdateGlobalState>().statement_state.get();
+}
+
 unique_ptr<GlobalSourceState> PhysicalUpdate::GetGlobalSourceState(ClientContext &context) const {
 	// the end of the statement: before any row is returned
 	auto &g = sink_state->Cast<UpdateGlobalState>();
 	PhysicalMergeInto::VerifyStatementState(context, merge_into, g.statement_state.get());
 	return make_uniq<UpdateSourceState>(*this);
-}
-
-SinkFinalizeType PhysicalUpdate::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
-                                          OperatorSinkFinalizeInput &input) const {
-	auto &g = input.global_state.Cast<UpdateGlobalState>();
-	PhysicalMergeInto::FinalizeStatementState(merge_into, g.statement_state.get());
-	return SinkFinalizeType::READY;
 }
 
 ProgressData PhysicalUpdate::GetProgress(ClientContext &context, GlobalSourceState &gstate) const {

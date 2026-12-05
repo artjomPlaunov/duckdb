@@ -15,6 +15,7 @@ namespace duckdb {
 class DataTable;
 class DuckTableEntry;
 class PhysicalMergeInto;
+class StatementConstraintState;
 
 //! Physically delete data from a table
 class PhysicalDelete : public PhysicalOperator {
@@ -34,6 +35,10 @@ public:
 	vector<idx_t> return_columns;
 	//! The MERGE INTO that this delete is an action of, which verifies the statement's constraints
 	optional_ptr<const PhysicalMergeInto> merge_into;
+
+public:
+	//! The keys of this operator checked at the end of the statement (nullptr: per chunk)
+	optional_ptr<StatementConstraintState> GetStatementState() const;
 
 public:
 	// Source interface
@@ -57,8 +62,6 @@ public:
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override;
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override;
 	SinkCombineResultType Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const override;
-	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
-	                          OperatorSinkFinalizeInput &input) const override;
 
 	bool IsSink() const override {
 		return true;

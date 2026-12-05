@@ -128,6 +128,10 @@ public:
 	//! The MERGE INTO that this insert is an action of, which verifies the statement's constraints
 	optional_ptr<const PhysicalMergeInto> merge_into;
 
+public:
+	//! The keys of this operator checked at the end of the statement (nullptr: per chunk)
+	optional_ptr<StatementConstraintState> GetStatementState() const;
+
 	// Column ids from the original table to fetch
 	vector<StorageIndex> columns_to_fetch;
 	// Matching types to the column ids to fetch
