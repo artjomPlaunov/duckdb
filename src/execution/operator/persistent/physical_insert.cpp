@@ -138,7 +138,7 @@ unique_ptr<GlobalSinkState> PhysicalInsert::GetGlobalSinkState(ClientContext &co
 	// an ON CONFLICT clause resolves the conflicts per chunk
 	unique_ptr<StatementConstraintState> statement_state;
 	if (action_type == OnConflictAction::THROW) {
-		statement_state = StatementConstraintState::Create(context, *table, false);
+		statement_state = StatementConstraintState::CreateForAppends(context, *table);
 	}
 	auto result = make_uniq<InsertGlobalState>(context, GetTypes(), *table, std::move(statement_state));
 	return std::move(result);

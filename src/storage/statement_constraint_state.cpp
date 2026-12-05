@@ -1,25 +1,44 @@
 #include "duckdb/storage/statement_constraint_state.hpp"
 
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
 
 namespace duckdb {
 
-StatementConstraintState::StatementConstraintState(ClientContext &context, DuckTableEntry &table, bool deletes)
-    : table(table) {
-	if (deletes && StatementDeletedRows::IsReferenced(table)) {
-		deleted_rows = make_uniq<StatementDeletedRows>(context, table);
-	}
+StatementConstraintState::StatementConstraintState(DuckTableEntry &table) : table(table) {
 }
 
-unique_ptr<StatementConstraintState> StatementConstraintState::Create(ClientContext &context, DuckTableEntry &table,
-                                                                      bool deletes) {
+static bool HasKeysToCheck(DuckTableEntry &table) {
+	if (table.GetStorage().HasUniqueIndexes()) {
+		return true;
+	}
+	for (auto &constraint : table.GetConstraints()) {
+		if (constraint->type == ConstraintType::FOREIGN_KEY) {
+			return true;
+		}
+	}
+	return false;
+}
+
+unique_ptr<StatementConstraintState> StatementConstraintState::CreateForAppends(ClientContext &context,
+                                                                                DuckTableEntry &table) {
 	// another connection can use the rows of the transaction before the statement ends
-	if (context.transaction.IsInSharedTransaction()) {
+	if (context.transaction.IsInSharedTransaction() || !HasKeysToCheck(table)) {
 		return nullptr;
 	}
-	return make_uniq<StatementConstraintState>(context, table, deletes);
+	return make_uniq<StatementConstraintState>(table);
+}
+
+unique_ptr<StatementConstraintState> StatementConstraintState::CreateForDeletes(ClientContext &context,
+                                                                                DuckTableEntry &table) {
+	auto result = CreateForAppends(context, table);
+	if (result && StatementDeletedRows::IsReferenced(table)) {
+		result->deleted_rows = make_uniq<StatementDeletedRows>(context, table);
+	}
+	return result;
 }
 
 void StatementConstraintState::AddNewRows(row_t start, idx_t count, optional_ptr<DataChunk> chunk, idx_t deleted_rows) {

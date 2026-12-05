@@ -44,7 +44,7 @@ public:
 		if (return_chunk) {
 			deleted_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 		}
-		statement_state = StatementConstraintState::Create(context, table, true);
+		statement_state = StatementConstraintState::CreateForDeletes(context, table);
 	}
 
 	//! Protects deleted_rows and return_collection Combine()

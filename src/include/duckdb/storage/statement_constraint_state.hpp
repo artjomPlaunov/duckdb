@@ -23,10 +23,13 @@ struct TableDeleteState;
 //! The keys that one DML operator checks once, at the end of its statement, for its target table
 class StatementConstraintState {
 public:
-	StatementConstraintState(ClientContext &context, DuckTableEntry &table, bool deletes);
+	explicit StatementConstraintState(DuckTableEntry &table);
 
-	//! The state of an operator that checks its keys at the end of the statement (nullptr: checked per chunk)
-	static unique_ptr<StatementConstraintState> Create(ClientContext &context, DuckTableEntry &table, bool deletes);
+	//! The state of an operator that appends and checks its keys at the end of the statement (nullptr: checked per
+	//! chunk, or nothing to check)
+	static unique_ptr<StatementConstraintState> CreateForAppends(ClientContext &context, DuckTableEntry &table);
+	//! As CreateForAppends, for an operator that also deletes (a delete or an update)
+	static unique_ptr<StatementConstraintState> CreateForDeletes(ClientContext &context, DuckTableEntry &table);
 
 	DuckTableEntry &table;
 	//! Whether an appended child key had no parent in another table: checked again in row order at the end

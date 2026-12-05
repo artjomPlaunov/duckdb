@@ -67,7 +67,7 @@ public:
 	    : updated_count(0), return_collection(context, return_types) {
 		if (update_is_del_and_insert) {
 			updated_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
-			statement_state = StatementConstraintState::Create(context, tableref, true);
+			statement_state = StatementConstraintState::CreateForDeletes(context, tableref);
 			return;
 		}
 		// in-place updates are staged (followed by their row ids) and applied sorted by row id
