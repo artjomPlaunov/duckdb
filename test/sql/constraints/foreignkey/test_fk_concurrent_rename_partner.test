@@ -1,0 +1,134 @@
+# name: test/sql/constraints/foreignkey/test_fk_concurrent_rename_partner.test
+# description: The foreign key checks find the committed rows of a partner table that another transaction renamed
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE p1 (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE c1 (pid INT REFERENCES p1 (id));
+
+statement ok
+CREATE TABLE p2 (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE c2 (pid INT REFERENCES p2 (id));
+
+statement ok
+CREATE TABLE p3 (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE c3 (pid INT REFERENCES p3 (id));
+
+statement ok
+CREATE TABLE p4 (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE c4 (pid INT REFERENCES p4 (id));
+
+statement ok
+INSERT INTO p1 VALUES (1);
+
+statement ok
+INSERT INTO c1 VALUES (1);
+
+statement ok
+INSERT INTO p2 VALUES (1);
+
+statement ok
+INSERT INTO c2 VALUES (1);
+
+statement ok
+INSERT INTO p3 VALUES (1);
+
+statement ok
+INSERT INTO p4 VALUES (1);
+
+# the child table is renamed and altered after the snapshot
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT * FROM c1
+
+statement ok con2
+ALTER TABLE c1 RENAME TO c1_renamed
+
+statement ok con2
+ALTER TABLE c1_renamed ADD COLUMN z INT
+
+statement error con1
+DELETE FROM p1 WHERE id = 1
+----
+<REGEX>:Constraint Error:.*key "pid: 1" is still referenced.*
+
+statement ok con1
+ROLLBACK
+
+# the child table is only renamed after the snapshot
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT * FROM c2
+
+statement ok con2
+ALTER TABLE c2 RENAME TO c2_renamed
+
+statement error con1
+DELETE FROM p2 WHERE id = 1
+----
+<REGEX>:Constraint Error:.*key "pid: 1" is still referenced.*
+
+statement ok con1
+ROLLBACK
+
+# the commit check: the child row, the rename and the ALTER commit after the delete
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM p3 WHERE id = 1
+
+statement ok con2
+INSERT INTO c3 VALUES (1)
+
+statement ok con2
+ALTER TABLE c3 RENAME TO c3_renamed
+
+statement ok con2
+ALTER TABLE c3_renamed ADD COLUMN z INT
+
+statement error con1
+COMMIT
+----
+<REGEX>:Constraint Error:.*key "pid: 1" is still referenced.*
+
+query I
+SELECT count(*) FROM c3_renamed WHERE pid NOT IN (SELECT id FROM p3)
+----
+0
+
+# the parent table is renamed and altered after the snapshot: a new child row finds its parent
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT * FROM p4
+
+statement ok con2
+ALTER TABLE p4 RENAME TO p4_renamed
+
+statement ok con2
+ALTER TABLE p4_renamed ADD COLUMN x INT
+
+statement ok con1
+INSERT INTO c4 VALUES (1)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM c4
+----
+1

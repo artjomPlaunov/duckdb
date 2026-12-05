@@ -99,17 +99,24 @@ optional_ptr<DuckTableEntry> GetCommittedVersion(DuckTransaction &transaction, D
 	CatalogTransaction catalog_transaction(table.ParentCatalog().GetDatabase(), transaction.GetTransactionId(),
 	                                       VisibilityBound::AllCommitted());
 	catalog_transaction.transaction = &transaction;
+	// the versions of one table share their DataTableInfo, across ALTERs and renames
+	auto &lineage = *table.GetStorage().GetDataTableInfo();
+	auto is_same_table = [&](CatalogEntry &entry) {
+		return entry.type == CatalogType::TABLE_ENTRY &&
+		       entry.Cast<DuckTableEntry>().GetStorage().GetDataTableInfo().get() == &lineage;
+	};
 	auto newest = table.ParentSchema().GetEntry(catalog_transaction, CatalogType::TABLE_ENTRY, table.name);
-	// a table of the same name that was created since is another table
-	if (newest && newest->type == CatalogType::TABLE_ENTRY &&
-	    newest->Cast<DuckTableEntry>().GetStorage().GetDataTableInfo().get() ==
-	        table.GetStorage().GetDataTableInfo().get()) {
+	if (newest && is_same_table(*newest)) {
 		return newest->Cast<DuckTableEntry>();
 	}
-	if (!table.GetStorage().IsMainTable()) {
-		return nullptr;
-	}
-	return table;
+	// renamed since (a table of the same name that was created since is another table)
+	optional_ptr<DuckTableEntry> renamed;
+	table.ParentSchema().Scan(catalog_transaction, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
+		if (!renamed && is_same_table(entry)) {
+			renamed = entry.Cast<DuckTableEntry>();
+		}
+	});
+	return renamed;
 }
 
 //! The other table of the foreign key, as the transaction sees it (nullptr if none)
