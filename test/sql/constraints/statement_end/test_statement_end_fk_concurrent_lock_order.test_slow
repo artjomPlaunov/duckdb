@@ -1,0 +1,140 @@
+# name: test/sql/constraints/statement_end/test_statement_end_fk_concurrent_lock_order.test_slow
+# description: Concurrent statement-end and per-chunk checks, parent deletes, child commits and child delete cleanups: the foreign key checks read row versions outside of the index locks
+# group: [statement_end]
+
+load {TEST_DIR}/statement_end_fk_concurrent_lock_order.db
+
+statement ok
+CREATE TABLE p (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (id BIGINT PRIMARY KEY, pid INT REFERENCES p (id));
+
+statement ok
+INSERT INTO p SELECT range FROM range(300);
+
+concurrentloop threadid 0 10
+
+loop i 0 40
+
+statement maybe
+BEGIN
+----
+
+onlyif threadid<3
+statement maybe
+SELECT share_transaction() IS NOT NULL
+----
+
+statement maybe
+INSERT INTO c SELECT {threadid} * 10000000 + {i} * 10000 + range, (hash(range + {i} * 7 + {threadid}) % 300)::INT FROM range(3000)
+----
+
+onlyif threadid>=5
+statement maybe
+DELETE FROM p WHERE id = (hash({i} * 13 + {threadid}) % 300)::INT
+----
+
+onlyif threadid>=5
+statement maybe
+INSERT INTO p VALUES ((hash({i} * 13 + {threadid}) % 300)::INT)
+----
+
+onlyif threadid=4
+statement maybe
+UPDATE c SET id = id + 1 WHERE id % 1000 = {i}
+----
+
+onlyif threadid=3
+statement maybe
+DELETE FROM c WHERE pid = (hash({i}) % 300)::INT
+----
+
+statement maybe
+COMMIT
+----
+
+statement maybe
+ROLLBACK
+----
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
+----
+0
+
+query I
+SELECT count(*) - count(DISTINCT id) FROM c
+----
+0
+
+query I
+SELECT count(*) > 100000 FROM c
+----
+true
+
+statement ok
+CHECKPOINT
+
+restart
+
+query I
+SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
+----
+0
+
+statement error
+INSERT INTO c SELECT id, pid FROM c LIMIT 1
+----
+<REGEX>:Constraint Error:.*
+
+statement error
+INSERT INTO c VALUES (-1, 100000)
+----
+<REGEX>:Constraint Error:.*does not exist.*
+
+# parent deletes whose keys have many child row ids, child appends that commit, and cleanups of child deletes
+
+statement ok
+CREATE TABLE lp (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE lc (id BIGINT, pid INT REFERENCES lp (id));
+
+statement ok
+INSERT INTO lp SELECT range FROM range(100);
+
+statement ok
+INSERT INTO lc SELECT range, range % 10 FROM range(200000);
+
+concurrentloop threadid 0 12
+
+loop i 0 300
+
+# parent deletes of referenced keys: the delete reads the versions of the many child row ids of the key
+statement maybe
+DELETE FROM lp WHERE id = ({i} + {threadid}) % 10 AND {threadid} < 4
+----
+
+# child appends that commit
+statement maybe
+INSERT INTO lc SELECT {threadid} * 100000000 + {i} * 1000 + range, range % 10 FROM range(200) WHERE {threadid} >= 4
+----
+
+# child deletes whose cleanup removes their keys from the child indexes
+statement maybe
+DELETE FROM lc WHERE id >= {threadid} * 100000000 + ({i} - 1) * 1000 AND id < {threadid} * 100000000 + {i} * 1000 AND {threadid} >= 8
+----
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM lc WHERE pid NOT IN (SELECT id FROM lp)
+----
+0

@@ -9,6 +9,8 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception/catalog_exception.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/common/unordered_map.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/logging/log_manager.hpp"
@@ -199,41 +201,72 @@ shared_ptr<LocalTableStorage> GetLocalStorage(DuckTransaction &transaction, Data
 	return storage;
 }
 
-//! Marks the keys that a live committed row of the table holds
-void MarkCommittedKeys(DuckTransaction &transaction, DataTable &data_table, const ForeignKeyInfo &foreign_key,
+//! Marks the keys that a live committed row of the table holds; returns whether a row id of a key was not live
+bool MarkCommittedKeys(DuckTransaction &transaction, DataTable &data_table, const ForeignKeyInfo &foreign_key,
                        ForeignKeyType side, DataChunk &keys, vector<bool> &found) {
 	auto index = GetForeignKeyIndex(data_table.GetDataTableInfo()->GetIndexes(), foreign_key, side);
-	if (index->IsUnique()) {
-		// the version reads run outside of the index lock: a unique key has few row ids
-		vector<pair<idx_t, row_t>> candidates;
+	// a version read takes row group locks: it must not run under the index locks (a commit takes them the other way)
+	static constexpr idx_t MAX_ROW_IDS = 8192;
+	const auto count = keys.size();
+	idx_t per_key = index->IsUnique() ? MAX_ROW_IDS : 16;
+	// the row ids of a key that were not live, which a later batch skips
+	unordered_map<idx_t, unordered_set<row_t>> dead_row_ids;
+	vector<bool> cut(count);
+	vector<idx_t> taken(count);
+	vector<pair<idx_t, row_t>> candidates;
+	bool any_dead = false;
+	while (true) {
+		candidates.clear();
+		std::fill(cut.begin(), cut.end(), false);
+		std::fill(taken.begin(), taken.end(), 0);
 		index->LookupRowIds(keys, [&](idx_t i, row_t row_id) {
-			if (!found[i]) {
-				candidates.emplace_back(i, row_id);
+			if (found[i]) {
+				return false;
 			}
+			auto dead = dead_row_ids.find(i);
+			if (dead != dead_row_ids.end() && dead->second.count(row_id)) {
+				return true;
+			}
+			if (taken[i] == per_key || candidates.size() == MAX_ROW_IDS) {
+				cut[i] = true;
+				return false;
+			}
+			taken[i]++;
+			candidates.emplace_back(i, row_id);
 			return true;
 		});
 		for (auto &candidate : candidates) {
+			if (found[candidate.first]) {
+				continue;
+			}
+			found[candidate.first] = IsLive(transaction, data_table, candidate.second);
 			if (!found[candidate.first]) {
-				found[candidate.first] = IsLive(transaction, data_table, candidate.second);
+				any_dead = true;
+				dead_row_ids[candidate.first].insert(candidate.second);
 			}
 		}
-	} else {
-		// under the index lock: a key can have many row ids, and its scan stops at the first live one
-		index->LookupRowIds(keys, [&](idx_t i, row_t row_id) {
-			if (!found[i]) {
-				found[i] = IsLive(transaction, data_table, row_id);
-			}
-			return !found[i];
-		});
+		bool resume = false;
+		for (idx_t i = 0; i < count; i++) {
+			resume = resume || (cut[i] && !found[i]);
+		}
+		if (!resume) {
+			return any_dead;
+		}
+		per_key = MinValue<idx_t>(per_key * 2, MAX_ROW_IDS);
 	}
 }
 
 //! Marks the keys that a live row of the table (the transaction's version) holds: a committed one of its committed
-//! version (GetCommittedVersion) that is live, or one of the transaction's own
-void MarkLiveKeys(DuckTransaction &transaction, DuckTableEntry &table, optional_ptr<DuckTableEntry> committed,
+//! version (GetCommittedVersion, cached in `committed`) that is live, or one of the transaction's own
+void MarkLiveKeys(DuckTransaction &transaction, DuckTableEntry &table, optional_ptr<DuckTableEntry> &committed,
                   const ForeignKeyInfo &foreign_key, ForeignKeyType side, DataChunk &keys, vector<bool> &found) {
-	if (committed) {
-		MarkCommittedKeys(transaction, committed->GetStorage(), foreign_key, side, keys, found);
+	if (committed && MarkCommittedKeys(transaction, committed->GetStorage(), foreign_key, side, keys, found)) {
+		// the index is shared with the versions of the table: its row ids can be of a version committed since
+		auto newest = GetCommittedVersion(transaction, table);
+		if (newest && newest.get() != committed.get()) {
+			committed = newest;
+			MarkCommittedKeys(transaction, committed->GetStorage(), foreign_key, side, keys, found);
+		}
 	}
 	// the own rows are in the local storage of the transaction's version
 	auto storage = GetLocalStorage(transaction, table.GetStorage());
