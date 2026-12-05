@@ -8,14 +8,17 @@
 
 #pragma once
 
-#include "duckdb/storage/foreign_key_check.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 
 namespace duckdb {
 class StatementConstraintState;
+class StatementDeletedRows;
 class TableCatalogEntry;
 
 struct TableDeleteState {
+	TableDeleteState();
+	~TableDeleteState();
+
 	//! The referenced keys are checked at the end of the statement of this state's operator (else per chunk)
 	optional_ptr<StatementConstraintState> statement_state;
 	//! The referenced rows this thread deleted: moved to the statement state by StatementConstraintState::Combine,

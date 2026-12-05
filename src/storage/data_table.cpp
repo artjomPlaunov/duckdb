@@ -1386,6 +1386,12 @@ void DataTable::RemoveFromIndexes(Context &context, Vector &row_identifiers, idx
 //===--------------------------------------------------------------------===//
 // Delete
 //===--------------------------------------------------------------------===//
+TableDeleteState::TableDeleteState() {
+}
+
+TableDeleteState::~TableDeleteState() {
+}
+
 unique_ptr<TableDeleteState> DataTable::InitializeDelete(TableCatalogEntry &table, ClientContext &context,
                                                          const vector<unique_ptr<BoundConstraint>> &bound_constraints,
                                                          optional_ptr<StatementConstraintState> statement_state) {
