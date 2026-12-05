@@ -698,10 +698,9 @@ ErrorData ART::Append(IndexLock &l, DataChunk &chunk, Vector &row_ids, IndexAppe
 
 void ART::VerifyAppend(DataChunk &chunk, IndexAppendInfo &info, optional_ptr<ConflictManager> manager) {
 	if (manager) {
-		D_ASSERT(manager->GetVerifyExistenceType() == VerifyExistenceType::APPEND);
 		return VerifyConstraint(chunk, info, *manager);
 	}
-	ConflictManager local_manager(VerifyExistenceType::APPEND, chunk.size());
+	ConflictManager local_manager(chunk.size());
 	VerifyConstraint(chunk, info, local_manager);
 }
 
@@ -1081,9 +1080,7 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 	optional_idx conflict_idx;
 	for (idx_t i = 0; !conflict_idx.IsValid() && i < chunk.size(); i++) {
 		if (keys[i].Empty()) {
-			if (manager.AddNull(i)) {
-				conflict_idx = i;
-			}
+			// a NULL key conflicts with nothing
 			continue;
 		}
 
@@ -1100,7 +1097,7 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 	}
 
 	auto key_name = GenerateErrorKeyName(chunk, conflict_idx.GetIndex());
-	auto exception_msg = GenerateConstraintErrorMessage(manager.GetVerifyExistenceType(), key_name);
+	auto exception_msg = GenerateConstraintErrorMessage(VerifyExistenceType::APPEND, key_name);
 	throw ConstraintException(exception_msg);
 }
 

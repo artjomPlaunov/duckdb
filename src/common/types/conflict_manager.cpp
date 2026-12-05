@@ -7,10 +7,8 @@
 
 namespace duckdb {
 
-ConflictManager::ConflictManager(const VerifyExistenceType verify_existence_type, const idx_t chunk_size,
-                                 optional_ptr<ConflictInfo> conflict_info)
-    : verify_existence_type(verify_existence_type), chunk_size(chunk_size), conflict_info(conflict_info),
-      mode(ConflictManagerMode::THROW) {
+ConflictManager::ConflictManager(const idx_t chunk_size, optional_ptr<ConflictInfo> conflict_info)
+    : chunk_size(chunk_size), conflict_info(conflict_info), mode(ConflictManagerMode::THROW) {
 }
 
 void ConflictManager::FinishLookup() {
@@ -24,23 +22,6 @@ void ConflictManager::FinishLookup() {
 	// We recorded conflicts of one of the indexes.
 	// We can skip any duplicate indexes matching the same conflict target.
 	finished = HasConflicts();
-}
-
-bool ConflictManager::IsConflict(LookupResultType type) {
-	switch (type) {
-	case LookupResultType::LOOKUP_NULL:
-		if (IgnoreNulls()) {
-			return false;
-		}
-		// If we ignore NULL, then we treat this as a hit.
-		return IsConflict(LookupResultType::LOOKUP_HIT);
-	case LookupResultType::LOOKUP_HIT:
-		return true;
-	case LookupResultType::LOOKUP_MISS:
-		return false;
-	default:
-		throw NotImplementedException("Type not implemented for LookupResultType");
-	}
 }
 
 void ConflictManager::AddRowId(const idx_t index_in_chunk, const row_t row_id) {
@@ -95,15 +76,6 @@ bool ConflictManager::AddSecondHit(const idx_t index_in_chunk, const row_t row_i
 	return AddHitInternal(index_in_chunk, row_id, true);
 }
 
-bool ConflictManager::AddNull(const idx_t index_in_chunk) {
-	D_ASSERT(index_in_chunk < chunk_size);
-	if (!IsConflict(LookupResultType::LOOKUP_NULL)) {
-		return false;
-	}
-	auto row_id = static_cast<row_t>(DConstants::INVALID_INDEX);
-	return AddHit(index_in_chunk, row_id);
-}
-
 void ConflictManager::Finalize(const std::function<bool(const row_t row_id)> &callback) {
 	if (!GetConflictData(SECOND).sel) {
 		return;
@@ -139,15 +111,6 @@ bool ConflictManager::ShouldThrow(const idx_t index_in_chunk) const {
 	// If we have already seen a conflict for this index, then we don't throw.
 	D_ASSERT(mode == ConflictManagerMode::THROW);
 	return !HasConflicts() || !conflict_data[FIRST].validity.RowIsValid(index_in_chunk);
-}
-
-bool ConflictManager::IgnoreNulls() const {
-	switch (verify_existence_type) {
-	case VerifyExistenceType::APPEND:
-		return true;
-	default:
-		throw InternalException("Type not implemented for VerifyExistenceType");
-	}
 }
 
 } // namespace duckdb

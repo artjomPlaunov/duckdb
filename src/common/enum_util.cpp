@@ -265,6 +265,8 @@
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table/segment_tree.hpp"
 #include "duckdb/storage/temporary_file_manager.hpp"
+#include "duckdb/transaction/local_storage.hpp"
+#include "duckdb/transaction/transaction_context.hpp"
 
 namespace duckdb {
 
@@ -3552,6 +3554,24 @@ IndexDeltaType EnumUtil::FromString<IndexDeltaType>(const char *value) {
 	return static_cast<IndexDeltaType>(StringUtil::StringToEnum(GetIndexDeltaTypeValues(), 3, "IndexDeltaType", value));
 }
 
+const StringUtil::EnumStringLiteral *GetInheritedAccessValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(InheritedAccess::READ_WRITE), "READ_WRITE" },
+		{ static_cast<uint32_t>(InheritedAccess::READ_ONLY), "READ_ONLY" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<InheritedAccess>(InheritedAccess value) {
+	return StringUtil::EnumToString(GetInheritedAccessValues(), 2, "InheritedAccess", static_cast<uint32_t>(value));
+}
+
+template<>
+InheritedAccess EnumUtil::FromString<InheritedAccess>(const char *value) {
+	return static_cast<InheritedAccess>(StringUtil::StringToEnum(GetInheritedAccessValues(), 2, "InheritedAccess", value));
+}
+
 const StringUtil::EnumStringLiteral *GetInsertColumnOrderValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(InsertColumnOrder::INSERT_BY_POSITION), "INSERT_BY_POSITION" },
@@ -3880,6 +3900,24 @@ const char* EnumUtil::ToChars<LoadType>(LoadType value) {
 template<>
 LoadType EnumUtil::FromString<LoadType>(const char *value) {
 	return static_cast<LoadType>(StringUtil::StringToEnum(GetLoadTypeValues(), 6, "LoadType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetLocalScanInterruptValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(LocalScanInterrupt::ALLOWED), "ALLOWED" },
+		{ static_cast<uint32_t>(LocalScanInterrupt::NOT_ALLOWED), "NOT_ALLOWED" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<LocalScanInterrupt>(LocalScanInterrupt value) {
+	return StringUtil::EnumToString(GetLocalScanInterruptValues(), 2, "LocalScanInterrupt", static_cast<uint32_t>(value));
+}
+
+template<>
+LocalScanInterrupt EnumUtil::FromString<LocalScanInterrupt>(const char *value) {
+	return static_cast<LocalScanInterrupt>(StringUtil::StringToEnum(GetLocalScanInterruptValues(), 2, "LocalScanInterrupt", value));
 }
 
 const StringUtil::EnumStringLiteral *GetLogContextScopeValues() {
@@ -4227,25 +4265,6 @@ const char* EnumUtil::ToChars<LogicalTypeInfoType>(LogicalTypeInfoType value) {
 template<>
 LogicalTypeInfoType EnumUtil::FromString<LogicalTypeInfoType>(const char *value) {
 	return static_cast<LogicalTypeInfoType>(StringUtil::StringToEnum(GetLogicalTypeInfoTypeValues(), 14, "LogicalTypeInfoType", value));
-}
-
-const StringUtil::EnumStringLiteral *GetLookupResultTypeValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(LookupResultType::LOOKUP_MISS), "LOOKUP_MISS" },
-		{ static_cast<uint32_t>(LookupResultType::LOOKUP_HIT), "LOOKUP_HIT" },
-		{ static_cast<uint32_t>(LookupResultType::LOOKUP_NULL), "LOOKUP_NULL" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<LookupResultType>(LookupResultType value) {
-	return StringUtil::EnumToString(GetLookupResultTypeValues(), 3, "LookupResultType", static_cast<uint32_t>(value));
-}
-
-template<>
-LookupResultType EnumUtil::FromString<LookupResultType>(const char *value) {
-	return static_cast<LookupResultType>(StringUtil::StringToEnum(GetLookupResultTypeValues(), 3, "LookupResultType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetMacroTypeValues() {
@@ -7489,6 +7508,25 @@ const char* EnumUtil::ToChars<TransactionInvalidationPolicy>(TransactionInvalida
 template<>
 TransactionInvalidationPolicy EnumUtil::FromString<TransactionInvalidationPolicy>(const char *value) {
 	return static_cast<TransactionInvalidationPolicy>(StringUtil::StringToEnum(GetTransactionInvalidationPolicyValues(), 3, "TransactionInvalidationPolicy", value));
+}
+
+const StringUtil::EnumStringLiteral *GetTransactionJoinTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(TransactionJoinType::JOIN), "JOIN" },
+		{ static_cast<uint32_t>(TransactionJoinType::INHERIT), "INHERIT" },
+		{ static_cast<uint32_t>(TransactionJoinType::INHERIT_READ_ONLY), "INHERIT_READ_ONLY" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<TransactionJoinType>(TransactionJoinType value) {
+	return StringUtil::EnumToString(GetTransactionJoinTypeValues(), 3, "TransactionJoinType", static_cast<uint32_t>(value));
+}
+
+template<>
+TransactionJoinType EnumUtil::FromString<TransactionJoinType>(const char *value) {
+	return static_cast<TransactionJoinType>(StringUtil::StringToEnum(GetTransactionJoinTypeValues(), 3, "TransactionJoinType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetTransactionModifierTypeValues() {

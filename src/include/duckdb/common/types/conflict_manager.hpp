@@ -29,8 +29,6 @@ enum class ConflictManagerMode : uint8_t {
 	THROW // Throw on the conflicts that were not found during the scan.
 };
 
-enum class LookupResultType : uint8_t { LOOKUP_MISS, LOOKUP_HIT, LOOKUP_NULL };
-
 //! The conflict manager tracks conflicts during constraint verification.
 //! It decides when/if to throw, and records conflicts to be used later in case
 //! of ON CONFLICT DO. The conflict manager operates on a per-chunk basis,
@@ -43,16 +41,13 @@ public:
 	static constexpr uint8_t SECOND = 1;
 
 public:
-	ConflictManager(const VerifyExistenceType lookup_type, const idx_t chunk_size,
-	                optional_ptr<ConflictInfo> conflict_info = nullptr);
+	explicit ConflictManager(const idx_t chunk_size, optional_ptr<ConflictInfo> conflict_info = nullptr);
 
 public:
 	//! Returns true, if we need to throw, otherwise, adds the hit and returns false.
 	bool AddHit(const idx_t index_in_chunk, const row_t row_id);
 	//! Returns true, if we need to throw, otherwise, adds the second hit and returns false.
 	bool AddSecondHit(const idx_t index_in_chunk, const row_t row_id);
-	//! Returns true, if we need to throw, otherwise, adds the NULL and returns false.
-	bool AddNull(const idx_t index_in_chunk);
 
 	//! Finalizes a global conflict manager.
 	void FinalizeGlobal(DuckTransaction &transaction, DataTable &table);
@@ -94,10 +89,6 @@ public:
 		return matching_delete_indexes;
 	}
 
-	//! Returns the existence verification type.
-	VerifyExistenceType GetVerifyExistenceType() const {
-		return verify_existence_type;
-	}
 	//! Returns true, if there are any conflicts, else false.
 	bool HasConflicts() const {
 		return conflict_data[FIRST].sel != nullptr;
@@ -123,8 +114,6 @@ public:
 	}
 
 private:
-	//! The type of constraint verification for which we're using the conflict manager.
-	VerifyExistenceType verify_existence_type;
 	//! The count of the data chunk for which we've created the conflict manager.
 	idx_t chunk_size;
 	//! Optional information to match indexes to the conflict target.
@@ -192,15 +181,12 @@ private:
 
 private:
 	//! Returns true, if we register a conflict for the lookup type.
-	bool IsConflict(LookupResultType type);
 	//! Adds a hit to the conflicts.
 	bool AddHitInternal(const idx_t index_in_chunk, const row_t row_id, const bool second);
 	//! Determine visible row ID for each index with two possible row IDs.
 	void Finalize(const std::function<bool(const row_t row_id)> &callback);
 	//! Returns true, if the conflict manager should throw an exception, else false.
 	bool ShouldThrow(const idx_t index_in_chunk) const;
-	//! Returns true, if we ignore NULLs, else false.
-	bool IgnoreNulls() const;
 
 	//! Returns a reference to the conflict data (FIRST or SECOND),
 	//! and initializes it, if uninitialized.

@@ -336,6 +336,8 @@ enum class IndexConstraintType : uint8_t;
 
 enum class IndexDeltaType : uint8_t;
 
+enum class InheritedAccess : uint8_t;
+
 enum class InsertColumnOrder : uint8_t;
 
 enum class IntegerRounding : uint8_t;
@@ -368,6 +370,8 @@ enum class LiteralKind : uint8_t;
 
 enum class LoadType : uint8_t;
 
+enum class LocalScanInterrupt : uint8_t;
+
 enum class LogContextScope : uint8_t;
 
 enum class LogLevel : uint8_t;
@@ -389,8 +393,6 @@ enum class LogicalPlanVerificationPhase : int32_t;
 enum class LogicalTypeId : uint8_t;
 
 enum class LogicalTypeInfoType : uint8_t;
-
-enum class LookupResultType : uint8_t;
 
 enum class MacroType : uint8_t;
 
@@ -679,6 +681,8 @@ enum class TopNBoundaryRowOrder : uint8_t;
 enum class TopNBoundaryTies : uint8_t;
 
 enum class TransactionInvalidationPolicy : uint8_t;
+
+enum class TransactionJoinType : uint8_t;
 
 enum class TransactionModifierType : uint8_t;
 
@@ -1194,6 +1198,9 @@ template<>
 const char* EnumUtil::ToChars<IndexDeltaType>(IndexDeltaType value);
 
 template<>
+const char* EnumUtil::ToChars<InheritedAccess>(InheritedAccess value);
+
+template<>
 const char* EnumUtil::ToChars<InsertColumnOrder>(InsertColumnOrder value);
 
 template<>
@@ -1242,6 +1249,9 @@ template<>
 const char* EnumUtil::ToChars<LoadType>(LoadType value);
 
 template<>
+const char* EnumUtil::ToChars<LocalScanInterrupt>(LocalScanInterrupt value);
+
+template<>
 const char* EnumUtil::ToChars<LogContextScope>(LogContextScope value);
 
 template<>
@@ -1273,9 +1283,6 @@ const char* EnumUtil::ToChars<LogicalTypeId>(LogicalTypeId value);
 
 template<>
 const char* EnumUtil::ToChars<LogicalTypeInfoType>(LogicalTypeInfoType value);
-
-template<>
-const char* EnumUtil::ToChars<LookupResultType>(LookupResultType value);
 
 template<>
 const char* EnumUtil::ToChars<MacroType>(MacroType value);
@@ -1708,6 +1715,9 @@ const char* EnumUtil::ToChars<TopNBoundaryTies>(TopNBoundaryTies value);
 
 template<>
 const char* EnumUtil::ToChars<TransactionInvalidationPolicy>(TransactionInvalidationPolicy value);
+
+template<>
+const char* EnumUtil::ToChars<TransactionJoinType>(TransactionJoinType value);
 
 template<>
 const char* EnumUtil::ToChars<TransactionModifierType>(TransactionModifierType value);
@@ -2251,6 +2261,9 @@ template<>
 IndexDeltaType EnumUtil::FromString<IndexDeltaType>(const char *value);
 
 template<>
+InheritedAccess EnumUtil::FromString<InheritedAccess>(const char *value);
+
+template<>
 InsertColumnOrder EnumUtil::FromString<InsertColumnOrder>(const char *value);
 
 template<>
@@ -2299,6 +2312,9 @@ template<>
 LoadType EnumUtil::FromString<LoadType>(const char *value);
 
 template<>
+LocalScanInterrupt EnumUtil::FromString<LocalScanInterrupt>(const char *value);
+
+template<>
 LogContextScope EnumUtil::FromString<LogContextScope>(const char *value);
 
 template<>
@@ -2330,9 +2346,6 @@ LogicalTypeId EnumUtil::FromString<LogicalTypeId>(const char *value);
 
 template<>
 LogicalTypeInfoType EnumUtil::FromString<LogicalTypeInfoType>(const char *value);
-
-template<>
-LookupResultType EnumUtil::FromString<LookupResultType>(const char *value);
 
 template<>
 MacroType EnumUtil::FromString<MacroType>(const char *value);
@@ -2765,6 +2778,9 @@ TopNBoundaryTies EnumUtil::FromString<TopNBoundaryTies>(const char *value);
 
 template<>
 TransactionInvalidationPolicy EnumUtil::FromString<TransactionInvalidationPolicy>(const char *value);
+
+template<>
+TransactionJoinType EnumUtil::FromString<TransactionJoinType>(const char *value);
 
 template<>
 TransactionModifierType EnumUtil::FromString<TransactionModifierType>(const char *value);
