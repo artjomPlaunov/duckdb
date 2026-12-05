@@ -116,6 +116,13 @@ DuckTableEntry &GetPartner(DuckTransaction &transaction, DuckTableEntry &entry, 
 	if (!partner) {
 		ThrowMissingPartner(transaction, entry, foreign_key);
 	}
+	// the key columns of a foreign key cannot be dropped, moved, renamed or retyped: the keys fit every version
+	auto &partner_keys =
+	    foreign_key.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE ? foreign_key.pk_keys : foreign_key.fk_keys;
+	for (auto &key : partner_keys) {
+		D_ASSERT(key.index < partner->GetColumns().PhysicalColumnCount());
+		(void)key;
+	}
 	return *partner;
 }
 
