@@ -1210,7 +1210,7 @@ jobs:
         if: ${{ !fromJson(needs.prepare.outputs.skip_tests) }}
         run: |
           export LSAN_OPTIONS="suppressions=$PWD/.sanitizer-leak-suppressions.txt"
-          ./build/relassert/test/run --test-config=test/configs/index_buffer_release_idle.json "test/sql/index/*.test" "test/sql/constraints/*.test" "test/sql/upsert/*.test"
+          ./build/relassert/test/run --batch-timeout 900 --test-config=test/configs/index_buffer_release_idle.json "test/sql/index/*.test" "test/sql/constraints/*.test" "test/sql/upsert/*.test"
 
  no-rtti:
     name: No RTTI
