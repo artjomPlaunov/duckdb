@@ -802,14 +802,23 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 			if (!info.IsAppendConstraint()) {
 				break;
 			}
+			if (statement_state && info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
+				// the statement can append the parent rows too: checked at the end
+				break;
+			}
+			auto &checks = constraint_state.parent_key_checks;
+			checks.resize(constraint_state.bound_constraints.size());
+			if (!checks[i]) {
+				checks[i] = make_uniq<ParentKeyCheck>(DuckTransaction::Get(context, db), table.Cast<DuckTableEntry>(),
+				                                      info, info.fk_keys);
+			}
 			if (!statement_state) {
-				ForeignKeyCheck::VerifyParentKeys(context, table.Cast<DuckTableEntry>(), info, chunk);
+				checks[i]->VerifyRows(chunk);
 				break;
 			}
 			// this DML operator modifies only its target table: a miss is final, and is reported in row order at the
 			// end
-			if (info.type != ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE &&
-			    ForeignKeyCheck::HasMissingParentKeys(context, table.Cast<DuckTableEntry>(), info, chunk)) {
+			if (checks[i]->HasMissingKeys(chunk)) {
 				statement_state->missing_parent_keys = true;
 			}
 			break;
@@ -818,6 +827,14 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 			throw InternalException("invalid constraint type");
 		}
 	}
+}
+
+ConstraintState::ConstraintState(TableCatalogEntry &table_p,
+                                 const vector<unique_ptr<BoundConstraint>> &bound_constraints)
+    : table(table_p), bound_constraints(bound_constraints) {
+}
+
+ConstraintState::~ConstraintState() {
 }
 
 unique_ptr<ConstraintState>

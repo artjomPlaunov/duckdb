@@ -22,6 +22,7 @@ class Context;
 class DataTable;
 class LocalTableStorage;
 class RowGroup;
+class ParentKeyCheck;
 class StatementConstraintState;
 class UpdateSegment;
 class TableCatalogEntry;
@@ -118,12 +119,13 @@ struct TableAppendState {
 };
 
 struct ConstraintState {
-	explicit ConstraintState(TableCatalogEntry &table_p, const vector<unique_ptr<BoundConstraint>> &bound_constraints)
-	    : table(table_p), bound_constraints(bound_constraints) {
-	}
+	explicit ConstraintState(TableCatalogEntry &table_p, const vector<unique_ptr<BoundConstraint>> &bound_constraints);
+	~ConstraintState();
 
 	TableCatalogEntry &table;
 	const vector<unique_ptr<BoundConstraint>> &bound_constraints;
+	//! The parent key checks of the foreign key constraints, by constraint (created with their first chunk)
+	vector<unique_ptr<ParentKeyCheck>> parent_key_checks;
 };
 
 struct LocalAppendState {

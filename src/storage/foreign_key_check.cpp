@@ -228,11 +228,10 @@ void MarkCommittedKeys(DuckTransaction &transaction, DataTable &data_table, cons
 	}
 }
 
-//! Marks the keys that a live row of the table (the transaction's version) holds: a committed one that is live, or
-//! one of the transaction's own
-void MarkLiveKeys(DuckTransaction &transaction, DuckTableEntry &table, const ForeignKeyInfo &foreign_key,
-                  ForeignKeyType side, DataChunk &keys, vector<bool> &found) {
-	auto committed = GetCommittedVersion(transaction, table);
+//! Marks the keys that a live row of the table (the transaction's version) holds: a committed one of its committed
+//! version (GetCommittedVersion) that is live, or one of the transaction's own
+void MarkLiveKeys(DuckTransaction &transaction, DuckTableEntry &table, optional_ptr<DuckTableEntry> committed,
+                  const ForeignKeyInfo &foreign_key, ForeignKeyType side, DataChunk &keys, vector<bool> &found) {
 	if (committed) {
 		MarkCommittedKeys(transaction, committed->GetStorage(), foreign_key, side, keys, found);
 	}
@@ -258,9 +257,16 @@ idx_t SelectKeys(const vector<bool> &found, bool value, SelectionVector &sel) {
 	return count;
 }
 
-//! The first non-NULL child key (in the layout of the parent table) that has no live parent row
-optional_idx FindMissingKey(DuckTransaction &transaction, DuckTableEntry &parent, const ForeignKeyInfo &foreign_key,
-                            DataChunk &keys) {
+} // namespace
+
+ParentKeyCheck::ParentKeyCheck(DuckTransaction &transaction, DuckTableEntry &child, const ForeignKeyInfo &foreign_key,
+                               vector<PhysicalIndex> key_positions_p)
+    : transaction(transaction), foreign_key(foreign_key), parent(GetPartner(transaction, child, foreign_key)),
+      committed_parent(GetCommittedVersion(transaction, parent)), parent_types(parent.GetStorage().GetTypes()),
+      key_positions(std::move(key_positions_p)) {
+}
+
+optional_idx ParentKeyCheck::FindMissingKey(DataChunk &keys) {
 	auto count = keys.size();
 	if (count == 0) {
 		return optional_idx();
@@ -273,7 +279,8 @@ optional_idx FindMissingKey(DuckTransaction &transaction, DuckTableEntry &parent
 			found[i] = found[i] || !validity.IsValid(i);
 		}
 	}
-	MarkLiveKeys(transaction, parent, foreign_key, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE, keys, found);
+	MarkLiveKeys(transaction, parent, committed_parent, foreign_key, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE, keys,
+	             found);
 	for (idx_t i = 0; i < count; i++) {
 		if (!found[i]) {
 			return i;
@@ -282,10 +289,16 @@ optional_idx FindMissingKey(DuckTransaction &transaction, DuckTableEntry &parent
 	return optional_idx();
 }
 
-//! Throws if a non-NULL child key (in the layout of the parent table) has no live parent row
-void VerifyChildKeys(DuckTransaction &transaction, DuckTableEntry &parent, const ForeignKeyInfo &foreign_key,
-                     DataChunk &keys) {
-	auto missing = FindMissingKey(transaction, parent, foreign_key, keys);
+bool ParentKeyCheck::HasMissingKeys(DataChunk &rows) {
+	DataChunk keys;
+	MapKeyColumns(rows, key_positions, foreign_key.pk_keys, parent_types, keys);
+	return FindMissingKey(keys).IsValid();
+}
+
+void ParentKeyCheck::VerifyRows(DataChunk &rows) {
+	DataChunk keys;
+	MapKeyColumns(rows, key_positions, foreign_key.pk_keys, parent_types, keys);
+	auto missing = FindMissingKey(keys);
 	if (missing.IsValid()) {
 		auto parent_index = GetForeignKeyIndex(parent.GetStorage().GetDataTableInfo()->GetIndexes(), foreign_key,
 		                                       ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE);
@@ -294,14 +307,13 @@ void VerifyChildKeys(DuckTransaction &transaction, DuckTableEntry &parent, const
 	}
 }
 
-} // namespace
-
 //! Checks the removed keys of a parent table against its child tables, keeping the first violation by row id
 class RemovedKeyCheck {
 public:
 	RemovedKeyCheck(ClientContext &context, DuckTransaction &transaction, DuckTableEntry &parent,
 	                vector<PhysicalIndex> key_columns_p)
-	    : context(context), transaction(transaction), parent(parent), parent_types(parent.GetStorage().GetTypes()),
+	    : context(context), transaction(transaction), parent(parent),
+	      committed_parent(GetCommittedVersion(transaction, parent)), parent_types(parent.GetStorage().GetTypes()),
 	      key_columns(std::move(key_columns_p)) {
 		for (idx_t i = 0; i < key_columns.size(); i++) {
 			key_positions.emplace_back(i);
@@ -309,7 +321,8 @@ public:
 	}
 
 	void AddPartner(DuckTableEntry &child, const ForeignKeyInfo &foreign_key) {
-		partners.push_back(Partner {foreign_key, child, child.GetStorage().GetTypes()});
+		partners.push_back(
+		    Partner {foreign_key, child, GetCommittedVersion(transaction, child), child.GetStorage().GetTypes()});
 	}
 	bool HasPartners() const {
 		return !partners.empty();
@@ -333,8 +346,8 @@ public:
 			auto &foreign_key = partner.foreign_key.get();
 			DataChunk child_keys;
 			MapKeyColumns(keys, foreign_key.pk_keys, foreign_key.fk_keys, partner.child_types, child_keys);
-			MarkLiveKeys(transaction, partner.child, foreign_key, ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE, child_keys,
-			             referenced);
+			MarkLiveKeys(transaction, partner.child, partner.committed_child, foreign_key,
+			             ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE, child_keys, referenced);
 		}
 		return SelectKeys(referenced, true, sel);
 	}
@@ -377,6 +390,7 @@ private:
 	struct Partner {
 		reference<const ForeignKeyInfo> foreign_key;
 		reference<DuckTableEntry> child;
+		optional_ptr<DuckTableEntry> committed_child;
 		vector<LogicalType> child_types;
 	};
 
@@ -387,8 +401,8 @@ private:
 		DataChunk child_keys;
 		MapKeyColumns(keys, foreign_key.pk_keys, foreign_key.fk_keys, partner.child_types, child_keys);
 		vector<bool> referenced(count, false);
-		MarkLiveKeys(transaction, partner.child, foreign_key, ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE, child_keys,
-		             referenced);
+		MarkLiveKeys(transaction, partner.child, partner.committed_child, foreign_key,
+		             ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE, child_keys, referenced);
 		SelectionVector referenced_sel(STANDARD_VECTOR_SIZE);
 		auto referenced_count = SelectKeys(referenced, true, referenced_sel);
 		if (referenced_count == 0) {
@@ -397,8 +411,8 @@ private:
 		DataChunk referenced_keys;
 		SliceKeys(keys, referenced_sel, referenced_count, referenced_keys);
 		vector<bool> held(referenced_count, false);
-		MarkLiveKeys(transaction, parent, foreign_key, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE, referenced_keys,
-		             held);
+		MarkLiveKeys(transaction, parent, committed_parent, foreign_key, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE,
+		             referenced_keys, held);
 		auto row_id_values = row_ids.Values<row_t>();
 		optional_idx first;
 		for (idx_t i = 0; i < referenced_count; i++) {
@@ -424,6 +438,7 @@ private:
 	ClientContext &context;
 	DuckTransaction &transaction;
 	DuckTableEntry &parent;
+	optional_ptr<DuckTableEntry> committed_parent;
 	vector<LogicalType> parent_types;
 	//! The key columns of the removed rows, followed by their row id
 	vector<PhysicalIndex> key_columns;
@@ -673,24 +688,6 @@ void ForeignKeyCheck::StampCommit(transaction_t commit_id, bool failed,
 	}
 }
 
-bool ForeignKeyCheck::HasMissingParentKeys(ClientContext &context, DuckTableEntry &child,
-                                           const ForeignKeyInfo &foreign_key, DataChunk &chunk) {
-	auto &transaction = DuckTransaction::Get(context, child.ParentCatalog());
-	auto &parent = GetPartner(transaction, child, foreign_key);
-	DataChunk keys;
-	MapKeyColumns(chunk, foreign_key.fk_keys, foreign_key.pk_keys, parent.GetStorage().GetTypes(), keys);
-	return FindMissingKey(transaction, parent, foreign_key, keys).IsValid();
-}
-
-void ForeignKeyCheck::VerifyParentKeys(ClientContext &context, DuckTableEntry &child, const ForeignKeyInfo &foreign_key,
-                                       DataChunk &chunk) {
-	auto &transaction = DuckTransaction::Get(context, child.ParentCatalog());
-	auto &parent = GetPartner(transaction, child, foreign_key);
-	DataChunk keys;
-	MapKeyColumns(chunk, foreign_key.fk_keys, foreign_key.pk_keys, parent.GetStorage().GetTypes(), keys);
-	VerifyChildKeys(transaction, parent, foreign_key, keys);
-}
-
 void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
                                     optional_ptr<const LocalRowRanges> ranges, const PartnerFilter &filter) {
 	if (storage.is_dropped) {
@@ -701,22 +698,16 @@ void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &tra
 		return;
 	}
 	auto foreign_keys = GetForeignKeys(*entry, ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE);
-	struct Partner {
-		reference<const ForeignKeyInfo> foreign_key;
-		reference<DuckTableEntry> parent;
-		vector<LogicalType> parent_types;
-		vector<PhysicalIndex> key_positions;
-	};
 	auto key_columns = GetKeyColumns(foreign_keys, ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE);
-	vector<Partner> partners;
+	vector<ParentKeyCheck> checks;
 	for (auto &foreign_key : foreign_keys) {
 		auto &parent = GetPartner(transaction, *entry, foreign_key.get());
 		if (!filter || filter(parent, foreign_key.get())) {
-			partners.push_back(Partner {foreign_key, parent, parent.GetStorage().GetTypes(),
-			                            GetKeyPositions(foreign_key.get().fk_keys, key_columns)});
+			checks.emplace_back(transaction, *entry, foreign_key.get(),
+			                    GetKeyPositions(foreign_key.get().fk_keys, key_columns));
 		}
 	}
-	if (partners.empty()) {
+	if (checks.empty()) {
 		return;
 	}
 	auto flush_key = storage.LockShared();
@@ -728,11 +719,8 @@ void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &tra
 	}
 	storage.ScanRows(context.GetContext(), transaction, *flush_key, *ranges, GetColumnIds(key_columns),
 	                 [&](DataChunk &rows) {
-		                 for (auto &partner : partners) {
-			                 DataChunk keys;
-			                 MapKeyColumns(rows, partner.key_positions, partner.foreign_key.get().pk_keys,
-			                               partner.parent_types, keys);
-			                 VerifyChildKeys(transaction, partner.parent, partner.foreign_key, keys);
+		                 for (auto &check : checks) {
+			                 check.VerifyRows(rows);
 		                 }
 	                 });
 }
