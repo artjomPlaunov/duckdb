@@ -190,6 +190,10 @@ void SliceKeys(DataChunk &keys, const SelectionVector &sel, idx_t count, DataChu
 
 //! Whether a committed row is visible to the transaction when everything committed so far is visible to it
 bool IsLive(DuckTransaction &transaction, DataTable &table, row_t row_id) {
+	// past the rows of the table: a concurrent append that is not finalized (its row groups grow while they are read)
+	if (row_id < 0 || NumericCast<idx_t>(row_id) >= table.GetNextRowId()) {
+		return false;
+	}
 	return table.CanFetch(TransactionData(transaction.GetTransactionId(), VisibilityBound::AllCommitted()), row_id);
 }
 
