@@ -802,10 +802,12 @@ SinkFinalizeType PhysicalInsert::Finalize(Pipeline &pipeline, Event &event, Clie
 		LocalAppendState append_state;
 		data_table.InitializeLocalAppend(append_state, table, context, bound_constraints, gstate.statement_state.get());
 		auto &transaction = DuckTransaction::Get(context, table.catalog);
+		// the sink checked the rows: at the end of the statement nothing is left to check per chunk
+		const bool checked = gstate.statement_state != nullptr;
 		for (auto &collection_index : gstate.unmerged_collections) {
 			auto &optimistic_collection = data_table.GetOptimisticCollection(context, collection_index);
 			for (auto &insert_chunk : optimistic_collection.collection->Chunks(transaction)) {
-				data_table.LocalAppend(append_state, table, context, insert_chunk, false);
+				data_table.LocalAppend(append_state, table, context, insert_chunk, checked);
 			}
 			data_table.ResetOptimisticCollection(context, collection_index);
 		}

@@ -328,7 +328,7 @@ unique_ptr<StorageLockKey> LocalTableStorage::LockShared() {
 
 void LocalTableStorage::ScanRows(Context &context, DuckTransaction &transaction, const StorageLockKey &flush_key,
                                  const LocalRowRanges &ranges, const vector<StorageIndex> &columns,
-                                 const std::function<void(DataChunk &rows)> &callback) {
+                                 const std::function<void(DataChunk &rows)> &callback, LocalScanInterrupt interrupt) {
 	auto &collection = GetCollection();
 	auto &types = collection.GetTypes();
 	auto column_ids = columns;
@@ -347,7 +347,9 @@ void LocalTableStorage::ScanRows(Context &context, DuckTransaction &transaction,
 		collection.InitializeScanWithOffset(context, scan_state.local_state, column_ids,
 		                                    NumericCast<idx_t>(range.first), NumericCast<idx_t>(range.second));
 		while (true) {
-			context.FastInterruptCheck();
+			if (interrupt == LocalScanInterrupt::ALLOWED) {
+				context.FastInterruptCheck();
+			}
 			rows.Reset();
 			scan_state.local_state.Scan(transaction, rows);
 			if (rows.size() == 0) {

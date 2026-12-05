@@ -606,6 +606,8 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 	LocalAppendState append_state;
 	data_table.InitializeLocalAppend(append_state, table, context, bound_constraints, g_state.statement_state.get());
 	auto &transaction = DuckTransaction::Get(context, table.catalog);
+	// the sink checked the rows: at the end of the statement nothing is left to check per chunk
+	const bool checked = g_state.statement_state != nullptr;
 	for (auto &entry : g_state.collections) {
 		if (entry.type != RowGroupBatchType::NOT_FLUSHED) {
 			throw InternalException("Encountered a flushed batch");
@@ -615,7 +617,7 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 		auto &optimistic_collection = data_table.GetOptimisticCollection(context, entry.collection_index);
 		auto &collection = *optimistic_collection.collection;
 		for (auto &insert_chunk : collection.Chunks(transaction)) {
-			data_table.LocalAppend(append_state, table, context, insert_chunk, false);
+			data_table.LocalAppend(append_state, table, context, insert_chunk, checked);
 		}
 		data_table.ResetOptimisticCollection(context, entry.collection_index);
 	}

@@ -1,0 +1,39 @@
+# name: test/sql/constraints/foreignkey/test_fk_commit_check_not_interrupted.test_slow
+# description: The commit check of the foreign keys runs to its end: a time limit does not fail the commit
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE p (id INT PRIMARY KEY);
+
+statement ok
+CREATE TABLE c (pid INT REFERENCES p (id));
+
+statement ok
+INSERT INTO p SELECT range FROM range(1000);
+
+statement ok
+INSERT INTO p VALUES (-1);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO c SELECT range % 1000 FROM range(3000000);
+
+# a concurrent commit that removes an unreferenced key: the commit check of con1 scans its new rows
+statement ok con2
+DELETE FROM p WHERE id = -1;
+
+statement ok con1
+SET max_execution_time = 50;
+
+statement ok con1
+COMMIT
+
+statement ok con1
+SET max_execution_time = 0;
+
+query I
+SELECT count(*) FROM c
+----
+3000000

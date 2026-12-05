@@ -103,7 +103,8 @@ public:
 	static void VerifyRemovedKeys(ClientContext &context, StatementDeletedRows &deleted_rows);
 	//! Throws if a non-NULL child key of the live local rows in the ranges (all rows if none) has no live parent
 	static void VerifyNewRows(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
-	                          optional_ptr<const LocalRowRanges> ranges, const PartnerFilter &filter = nullptr);
+	                          optional_ptr<const LocalRowRanges> ranges, const PartnerFilter &filter = nullptr,
+	                          LocalScanInterrupt interrupt = LocalScanInterrupt::ALLOWED);
 	//! The check of a commit, against the parents removed and children added by commits since the start: throws if
 	//! a new row references a missing key or a live row a removed one; needs the commit lock
 	static void VerifyCommit(ClientContext &context, DuckTransaction &transaction);

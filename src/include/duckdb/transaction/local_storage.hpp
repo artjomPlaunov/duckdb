@@ -17,6 +17,9 @@
 #include "duckdb/common/reference_map.hpp"
 
 namespace duckdb {
+
+//! Whether a scan of the local storage stops when the query is interrupted
+enum class LocalScanInterrupt : uint8_t { ALLOWED, NOT_ALLOWED };
 class AttachedDatabase;
 class Allocator;
 class BoundConstraint;
@@ -152,10 +155,12 @@ public:
 	TableIndexList &GetDeleteIndexes() const {
 		return indexes->delete_indexes;
 	}
-	//! Scans the columns followed by the row id of the live rows in the ranges, in row order
+	//! Scans the columns followed by the row id of the live rows in the ranges, in row order; a statement's scan can
+	//! be interrupted, a commit's cannot
 	void ScanRows(Context &context, DuckTransaction &transaction, const StorageLockKey &flush_key,
 	              const LocalRowRanges &ranges, const vector<StorageIndex> &columns,
-	              const std::function<void(DataChunk &rows)> &callback);
+	              const std::function<void(DataChunk &rows)> &callback,
+	              LocalScanInterrupt interrupt = LocalScanInterrupt::ALLOWED);
 
 private:
 	//! The transaction-local indexes, shared with the storage of the next version of the table after an ALTER

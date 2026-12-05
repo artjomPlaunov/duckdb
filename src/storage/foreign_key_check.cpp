@@ -689,7 +689,8 @@ void ForeignKeyCheck::StampCommit(transaction_t commit_id, bool failed,
 }
 
 void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &transaction, LocalTableStorage &storage,
-                                    optional_ptr<const LocalRowRanges> ranges, const PartnerFilter &filter) {
+                                    optional_ptr<const LocalRowRanges> ranges, const PartnerFilter &filter,
+                                    LocalScanInterrupt interrupt) {
 	if (storage.is_dropped) {
 		return;
 	}
@@ -717,12 +718,14 @@ void ForeignKeyCheck::VerifyNewRows(ClientContext &context, DuckTransaction &tra
 		all_rows.emplace_back(MAX_ROW_ID, end);
 		ranges = &all_rows;
 	}
-	storage.ScanRows(context.GetContext(), transaction, *flush_key, *ranges, GetColumnIds(key_columns),
-	                 [&](DataChunk &rows) {
-		                 for (auto &check : checks) {
-			                 check.VerifyRows(rows);
-		                 }
-	                 });
+	storage.ScanRows(
+	    context.GetContext(), transaction, *flush_key, *ranges, GetColumnIds(key_columns),
+	    [&](DataChunk &rows) {
+		    for (auto &check : checks) {
+			    check.VerifyRows(rows);
+		    }
+	    },
+	    interrupt);
 }
 
 void ForeignKeyCheck::VerifyCommit(ClientContext &context, DuckTransaction &transaction) {
@@ -743,13 +746,16 @@ void ForeignKeyCheck::VerifyCommit(ClientContext &context, DuckTransaction &tran
 		auto has_live_rows = storage->GetCollection().GetTotalRows() > storage->deleted_rows;
 		// WAL replay appends duplicates: the rows were checked when they were committed
 		if (has_live_rows && storage->index_append_mode != IndexAppendMode::INSERT_DUPLICATES) {
-			VerifyNewRows(context, transaction, *storage, nullptr, [&](DuckTableEntry &parent, const ForeignKeyInfo &) {
-				if (!parent.GetStorage().GetDataTableInfo()->KeysRemovedSince(transaction.start_time)) {
-					return false;
-				}
-				log_check(*entry, "Foreign key commit check of referencing rows");
-				return true;
-			});
+			VerifyNewRows(
+			    context, transaction, *storage, nullptr,
+			    [&](DuckTableEntry &parent, const ForeignKeyInfo &) {
+				    if (!parent.GetStorage().GetDataTableInfo()->KeysRemovedSince(transaction.start_time)) {
+					    return false;
+				    }
+				    log_check(*entry, "Foreign key commit check of referencing rows");
+				    return true;
+			    },
+			    LocalScanInterrupt::NOT_ALLOWED);
 		}
 		VerifyRemovedKeys(context, transaction, *storage, [&](DuckTableEntry &child, const ForeignKeyInfo &) {
 			if (!child.GetStorage().GetDataTableInfo()->AppendedSince(transaction.start_time)) {
