@@ -1,4 +1,5 @@
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/planner/constraints/bound_not_null_constraint.hpp"
 #include "duckdb/planner/constraints/bound_unique_constraint.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -1025,8 +1026,9 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, StatementCons
 	ErrorData unique_error;
 	if (storage) {
 		auto append_key = storage->LockAppend();
+		auto new_rows_chunk = state.TakeNewRowsChunk(storage->deleted_rows);
 		// the unique check fills the local unique indexes first: both foreign key sides read the own rows there
-		unique_error = VerifyStatementUniqueKeys(context, *storage, new_rows);
+		unique_error = VerifyStatementUniqueKeys(context, *storage, new_rows, new_rows_chunk.get());
 	}
 	// the error that is reported: a removed referenced key first, then a unique key, then a missing parent key
 	if (deleted_rows) {
@@ -1045,7 +1047,7 @@ void DataTable::VerifyStatementConstraints(ClientContext &context, StatementCons
 }
 
 ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTableStorage &storage,
-                                               const LocalRowRanges &new_rows) {
+                                               const LocalRowRanges &new_rows, optional_ptr<DataChunk> new_rows_chunk) {
 	auto &local_indexes = storage.GetAppendIndexes();
 	const bool probe_shared = HasUniqueIndexes();
 	const bool append_local = !local_indexes.Empty();
@@ -1068,7 +1070,7 @@ ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTabl
 	DataChunk rows;
 	rows.InitializeEmpty(types);
 	ErrorData first_error;
-	storage.ScanRows(context.GetContext(), transaction, *flush_key, new_rows, column_ids, [&](DataChunk &scanned) {
+	auto verify_rows = [&](DataChunk &scanned) {
 		auto count = scanned.size();
 		for (idx_t c = 0; c < types.size(); c++) {
 			rows.data[c].Reference(Value(types[c]), count_t(count));
@@ -1111,7 +1113,35 @@ ErrorData DataTable::VerifyStatementUniqueKeys(ClientContext &context, LocalTabl
 		if (error.HasError()) {
 			error.Throw();
 		}
-	});
+	};
+	if (new_rows_chunk) {
+		// the statement appended only this chunk: its rows are the new rows
+		D_ASSERT(new_rows.size() == 1 &&
+		         NumericCast<idx_t>(new_rows[0].second - new_rows[0].first) == new_rows_chunk->size());
+		auto count = new_rows_chunk->size();
+		vector<LogicalType> scan_types;
+		for (auto &column : column_ids) {
+			scan_types.push_back(types[column.GetPrimaryIndex()]);
+		}
+		scan_types.push_back(LogicalType::ROW_TYPE);
+		DataChunk scanned;
+		scanned.InitializeEmpty(scan_types);
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			scanned.data[i].Reference(new_rows_chunk->data[column_ids[i].GetPrimaryIndex()]);
+		}
+		Vector row_ids(LogicalType::ROW_TYPE, count);
+		{
+			auto writer = FlatVector::Writer<row_t>(row_ids, count);
+			for (idx_t i = 0; i < count; i++) {
+				writer.WriteValue(new_rows[0].first + NumericCast<row_t>(i));
+			}
+		}
+		scanned.data.back().Reference(row_ids);
+		scanned.CheckCardinality(count);
+		verify_rows(scanned);
+		return first_error;
+	}
+	storage.ScanRows(context.GetContext(), transaction, *flush_key, new_rows, column_ids, verify_rows);
 	return first_error;
 }
 

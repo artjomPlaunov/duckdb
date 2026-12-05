@@ -255,6 +255,8 @@ void VerifyChildKeys(DuckTransaction &transaction, DuckTableEntry &parent, const
 	}
 }
 
+} // namespace
+
 //! Checks the removed keys of a parent table against its child tables, keeping the first violation by row id
 class RemovedKeyCheck {
 public:
@@ -395,6 +397,8 @@ private:
 	string violation_message;
 };
 
+namespace {
+
 //! The types of the deleted local rows: the key columns followed by the row id
 vector<LogicalType> GetLocalRowTypes(DuckTableEntry &table, const vector<PhysicalIndex> &key_columns) {
 	auto types = table.GetStorage().GetTypes();
@@ -430,7 +434,17 @@ bool HasSelfReference(DuckTableEntry &table) {
 StatementDeletedRows::StatementDeletedRows(ClientContext &context, DuckTableEntry &table)
     : table(table), key_columns(GetKeyColumns(GetForeignKeys(table, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE),
                                               ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE)),
-      keep_all_rows(HasSelfReference(table)), rows(context, GetLocalRowTypes(table, key_columns)) {
+      keep_all_rows(HasSelfReference(table)), row_types(GetLocalRowTypes(table, key_columns)) {
+}
+
+StatementDeletedRows::~StatementDeletedRows() {
+}
+
+void StatementDeletedRows::AppendRows(ClientContext &context, DataChunk &keys) {
+	if (!rows) {
+		rows = make_uniq<ColumnDataCollection>(context, row_types);
+	}
+	rows->Append(keys);
 }
 
 bool StatementDeletedRows::IsReferenced(DuckTableEntry &table) {
@@ -442,7 +456,7 @@ void StatementDeletedRows::AddCommittedRows(ClientContext &context, DataTable &d
 	auto column_ids = GetColumnIds(key_columns);
 	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 	DataChunk keys;
-	keys.Initialize(Allocator::Get(context), rows.Types(), count);
+	keys.Initialize(Allocator::Get(context), row_types, count);
 	ColumnFetchState fetch_state(context);
 	data_table.Fetch(DuckTransaction::Get(context, data_table.db), keys, column_ids, row_ids, count, fetch_state);
 	AddRows(context, keys);
@@ -452,7 +466,7 @@ void StatementDeletedRows::AddLocalRows(ClientContext &context, DataTable &data_
 	auto column_ids = GetColumnIds(key_columns);
 	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 	DataChunk keys;
-	keys.Initialize(Allocator::Get(context), rows.Types(), count);
+	keys.Initialize(Allocator::Get(context), row_types, count);
 	ColumnFetchState fetch_state(context);
 	LocalStorage::Get(context, data_table.db).FetchChunk(data_table, row_ids, count, column_ids, keys, fetch_state);
 	AddRows(context, keys);
@@ -460,21 +474,23 @@ void StatementDeletedRows::AddLocalRows(ClientContext &context, DataTable &data_
 
 void StatementDeletedRows::AddRows(ClientContext &context, DataChunk &keys) {
 	if (keep_all_rows) {
-		rows.Append(keys);
+		AppendRows(context, keys);
 		return;
 	}
 	// this DML operator modifies only its target table: whether a live child references a key is final
-	auto &transaction = DuckTransaction::Get(context, table.ParentCatalog());
-	auto check = CreateRemovedKeyCheck(context, transaction, table, key_columns);
+	if (!referenced_check) {
+		auto &transaction = DuckTransaction::Get(context, table.ParentCatalog());
+		referenced_check = make_uniq<RemovedKeyCheck>(CreateRemovedKeyCheck(context, transaction, table, key_columns));
+	}
 	SelectionVector sel(STANDARD_VECTOR_SIZE);
-	auto count = check.SelectReferencedRows(keys, sel);
+	auto count = referenced_check->SelectReferencedRows(keys, sel);
 	if (count == 0) {
 		return;
 	}
 	if (count != keys.size()) {
 		keys.Slice(sel, count);
 	}
-	rows.Append(keys);
+	AppendRows(context, keys);
 }
 
 void StatementDeletedRows::Combine(StatementDeletedRows &other) {
@@ -482,17 +498,24 @@ void StatementDeletedRows::Combine(StatementDeletedRows &other) {
 		return;
 	}
 	lock_guard<mutex> guard(lock);
-	rows.Combine(other.rows);
+	if (!other.rows) {
+		return;
+	}
+	if (rows) {
+		rows->Combine(*other.rows);
+	} else {
+		rows = std::move(other.rows);
+	}
 }
 
 void StatementDeletedRows::Reset() {
 	lock_guard<mutex> guard(lock);
-	rows.Reset();
+	rows.reset();
 }
 
 void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, StatementDeletedRows &deleted_rows) {
 	lock_guard<mutex> guard(deleted_rows.lock);
-	if (deleted_rows.rows.Count() == 0) {
+	if (!deleted_rows.rows || deleted_rows.rows->Count() == 0) {
 		return;
 	}
 	auto &parent = deleted_rows.table;
@@ -502,7 +525,7 @@ void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, StatementDeleted
 		return;
 	}
 	// the first violation by row id is kept
-	for (auto &rows : deleted_rows.rows.Chunks()) {
+	for (auto &rows : deleted_rows.rows->Chunks()) {
 		check.VerifyRows(rows);
 	}
 	check.ThrowIfViolated();

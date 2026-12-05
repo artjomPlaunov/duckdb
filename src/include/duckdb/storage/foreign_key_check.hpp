@@ -19,12 +19,14 @@ class ClientContext;
 class DataTable;
 class DuckTableEntry;
 class DuckTransaction;
+class RemovedKeyCheck;
 struct ForeignKeyInfo;
 
 //! The deleted rows of a statement whose key a live child row referenced, by key (they are unreadable after)
 class StatementDeletedRows {
 public:
 	StatementDeletedRows(ClientContext &context, DuckTableEntry &table);
+	~StatementDeletedRows();
 
 	//! Whether a foreign key references the table (else no deleted row is kept)
 	static bool IsReferenced(DuckTableEntry &table);
@@ -46,12 +48,17 @@ private:
 	vector<PhysicalIndex> key_columns;
 	//! Whether the table references itself: the statement can change the children, so every row is kept
 	bool keep_all_rows;
+	//! The key columns followed by the row id
+	vector<LogicalType> row_types;
 	mutex lock;
-	//! The key columns followed by the row id of the deleted rows that a live child row referenced
-	ColumnDataCollection rows;
+	//! The deleted rows that a live child row referenced (created with the first one)
+	unique_ptr<ColumnDataCollection> rows;
+	//! Selects the referenced rows (created with the first deleted rows)
+	unique_ptr<RemovedKeyCheck> referenced_check;
 
 private:
 	void AddRows(ClientContext &context, DataChunk &keys);
+	void AppendRows(ClientContext &context, DataChunk &keys);
 };
 
 //! Foreign key checks against the live rows: the committed and own rows, minus the ones the transaction deleted

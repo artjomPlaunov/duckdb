@@ -341,7 +341,7 @@ private:
 
 	//! Probes and appends the new rows to the unique indexes in row order; returns the first conflict
 	ErrorData VerifyStatementUniqueKeys(ClientContext &context, LocalTableStorage &storage,
-	                                    const LocalRowRanges &new_rows);
+	                                    const LocalRowRanges &new_rows, optional_ptr<DataChunk> new_rows_chunk);
 
 	void InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
 	                              const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row);

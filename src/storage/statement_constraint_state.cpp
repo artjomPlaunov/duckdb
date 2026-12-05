@@ -22,12 +22,22 @@ unique_ptr<StatementConstraintState> StatementConstraintState::Create(ClientCont
 	return make_uniq<StatementConstraintState>(context, table, deletes);
 }
 
-void StatementConstraintState::AddNewRows(row_t start, idx_t count) {
+void StatementConstraintState::AddNewRows(row_t start, idx_t count, optional_ptr<DataChunk> chunk, idx_t deleted_rows) {
 	if (count == 0) {
 		return;
 	}
 	auto end = start + NumericCast<row_t>(count);
 	lock_guard<mutex> guard(lock);
+	static constexpr idx_t MAX_KEPT_ROWS = 128;
+	if (new_rows.empty() && chunk && count <= MAX_KEPT_ROWS) {
+		D_ASSERT(chunk->size() == count);
+		new_rows_chunk = make_uniq<DataChunk>();
+		new_rows_chunk->Initialize(Allocator::DefaultAllocator(), chunk->GetTypes(), count);
+		chunk->Copy(*new_rows_chunk);
+		new_rows_chunk_deleted_rows = deleted_rows;
+	} else {
+		new_rows_chunk.reset();
+	}
 	if (!new_rows.empty() && new_rows.back().second == start) {
 		new_rows.back().second = end;
 		return;
@@ -44,11 +54,21 @@ LocalRowRanges StatementConstraintState::TakeNewRows() {
 	return result;
 }
 
+unique_ptr<DataChunk> StatementConstraintState::TakeNewRowsChunk(idx_t deleted_rows) {
+	lock_guard<mutex> guard(lock);
+	auto result = std::move(new_rows_chunk);
+	if (result && deleted_rows != new_rows_chunk_deleted_rows) {
+		return nullptr;
+	}
+	return result;
+}
+
 void StatementConstraintState::Combine(StatementConstraintState &other) {
 	D_ASSERT(&table == &other.table);
 	{
 		lock_guard<mutex> guard(lock);
 		lock_guard<mutex> other_guard(other.lock);
+		new_rows_chunk.reset();
 		new_rows.insert(new_rows.end(), other.new_rows.begin(), other.new_rows.end());
 		other.new_rows.clear();
 	}
