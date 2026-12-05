@@ -644,6 +644,33 @@ void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, DuckTransaction 
 	}
 }
 
+vector<shared_ptr<DataTableInfo>> ForeignKeyCheck::GetLocalTables(DuckTransaction &transaction) {
+	vector<shared_ptr<DataTableInfo>> result;
+	for (auto &storage : transaction.GetLocalStorage().GetStorages()) {
+		if (!storage->is_dropped) {
+			result.push_back(storage->table_ref.get().GetDataTableInfo());
+		}
+	}
+	return result;
+}
+
+void ForeignKeyCheck::StampCommit(transaction_t commit_id, bool failed,
+                                  const vector<shared_ptr<DataTableInfo>> &local_tables,
+                                  const vector<shared_ptr<DataTableInfo>> &deleted_tables) {
+	for (auto &table : local_tables) {
+		table->StampAppend(commit_id);
+		if (failed) {
+			table->StampKeyRemoval(commit_id);
+		}
+	}
+	for (auto &table : deleted_tables) {
+		table->StampKeyRemoval(commit_id);
+		if (failed) {
+			table->StampAppend(commit_id);
+		}
+	}
+}
+
 bool ForeignKeyCheck::HasMissingParentKeys(ClientContext &context, DuckTableEntry &child,
                                            const ForeignKeyInfo &foreign_key, DataChunk &chunk) {
 	auto &transaction = DuckTransaction::Get(context, child.ParentCatalog());

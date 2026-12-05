@@ -17,6 +17,7 @@ namespace duckdb {
 
 class ClientContext;
 class DataTable;
+struct DataTableInfo;
 class DuckTableEntry;
 class DuckTransaction;
 class RemovedKeyCheck;
@@ -81,6 +82,12 @@ public:
 	//! The check of a commit, against the parents removed and children added by commits since the start: throws if
 	//! a new row references a missing key or a live row a removed one; needs the commit lock
 	static void VerifyCommit(ClientContext &context, DuckTransaction &transaction);
+	//! The tables with local storage of the transaction (new rows or deleted committed rows), taken before the commit
+	static vector<shared_ptr<DataTableInfo>> GetLocalTables(DuckTransaction &transaction);
+	//! Stamps the commit on the tables, which the commit checks of later transactions read; a failed commit removed
+	//! and restored keys, so it stamps both sides
+	static void StampCommit(transaction_t commit_id, bool failed, const vector<shared_ptr<DataTableInfo>> &local_tables,
+	                        const vector<shared_ptr<DataTableInfo>> &deleted_tables);
 
 private:
 	//! The commit check of the committed rows that the transaction deleted from the table of the storage

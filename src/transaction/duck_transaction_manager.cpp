@@ -459,8 +459,8 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 	}
 	bool has_changes = !error.HasError() && transaction.ChangesMade() && db.HasStorageManager();
-	// the tables this commit appends to and deletes from, stamped once it is done
-	vector<shared_ptr<DataTableInfo>> appended_tables;
+	// the tables with local storage of this commit, stamped once it is done
+	vector<shared_ptr<DataTableInfo>> local_tables;
 	bool should_write_to_wal = has_changes && transaction.ShouldWriteToWAL(db);
 	if (has_changes) {
 		// appending the local storage and writing the WAL can take long: other transactions run meanwhile
@@ -471,11 +471,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		held_commit_lock = db.GetStorageManager().GetCommitLock();
 		// a commit that failed while we waited for the commit lock may have invalidated the database
 		error = db.InvalidationError("commit");
-		for (auto &storage : transaction.GetLocalStorage().GetStorages()) {
-			if (!storage->is_dropped) {
-				appended_tables.push_back(storage->table_ref.get().GetDataTableInfo());
-			}
-		}
+		local_tables = ForeignKeyCheck::GetLocalTables(transaction);
 		if (!error.HasError()) {
 			// the statements checked the foreign keys before the commits since: check them against those
 			try {
@@ -571,19 +567,8 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 	}
 	if (has_changes) {
-		// under the transaction lock; a failed commit removed and restored index keys: it stamps both sides
-		for (auto &table : appended_tables) {
-			table->StampAppend(info.commit_id);
-			if (error.HasError()) {
-				table->StampKeyRemoval(info.commit_id);
-			}
-		}
-		for (auto &table : undo_properties.deleted_tables) {
-			table->StampKeyRemoval(info.commit_id);
-			if (error.HasError()) {
-				table->StampAppend(info.commit_id);
-			}
-		}
+		// under the transaction lock
+		ForeignKeyCheck::StampCommit(info.commit_id, error.HasError(), local_tables, undo_properties.deleted_tables);
 	}
 	OnCommitCheckpointDecision(checkpoint_decision, transaction);
 
