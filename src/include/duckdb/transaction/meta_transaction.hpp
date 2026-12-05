@@ -18,6 +18,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/transaction/transaction_context.hpp"
 
 namespace duckdb {
 class AttachedDatabase;
@@ -74,7 +75,11 @@ public:
 	}
 	//! Adds a participant to the shared transaction. Returns false if the transaction already ended.
 	//! An inheriting participant cannot keep the transaction alive on its own (see Leave).
-	bool Join(bool inherited = false);
+	bool Join(bool inherited = false, InheritedAccess access = InheritedAccess::READ_WRITE);
+	//! Registers a running statement that checks the keys of its rows at its end: the transaction cannot be shared or
+	//! inherited (for writes) until it ends. Returns false if the transaction is shared.
+	bool TryRegisterStatementCheck();
+	void UnregisterStatementCheck();
 	struct LeaveResult {
 		//! Whether the participant that left was the last one - it then has to commit or roll back
 		bool last;
@@ -159,8 +164,23 @@ private:
 	bool rollback_vote = false;
 	//! The identifier the transaction was exported under
 	string share_id;
+	//! The running statements that check the keys of their rows at their end (see TryRegisterStatementCheck)
+	idx_t statement_checks = 0;
 	//! Secrets that only live for the duration of this transaction.
 	unique_ptr<SecretStorage> transaction_secret_storage;
+};
+
+//! Keeps a statement's transaction from being shared until the statement ends (see TryRegisterStatementCheck)
+class StatementCheckRegistration {
+public:
+	explicit StatementCheckRegistration(shared_ptr<MetaTransaction> transaction);
+	~StatementCheckRegistration();
+
+	//! The registration of a statement of the transaction, nullptr if the transaction is shared
+	static unique_ptr<StatementCheckRegistration> TryRegister(shared_ptr<MetaTransaction> transaction);
+
+private:
+	shared_ptr<MetaTransaction> transaction;
 };
 
 } // namespace duckdb

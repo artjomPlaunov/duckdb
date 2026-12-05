@@ -197,6 +197,10 @@ void MetaTransaction::Rollback(ClientContext &context) {
 
 string MetaTransaction::ShareTransaction() {
 	lock_guard<mutex> guard(shared_lock);
+	if (statement_checks > 0) {
+		throw TransactionException("cannot share the transaction while one of its statements is running that checks "
+		                           "the keys of its rows at the end of the statement");
+	}
 	if (share_id.empty()) {
 		// the identifier grants access to the transaction, so it must not be predictable
 		share_id = UUID::ToString(UUIDv4::GenerateRandomUUID());
@@ -209,10 +213,16 @@ string MetaTransaction::GetShareId() {
 	return share_id;
 }
 
-bool MetaTransaction::Join(bool inherited) {
+bool MetaTransaction::Join(bool inherited, InheritedAccess access) {
 	lock_guard<mutex> guard(shared_lock);
 	if (finished) {
 		return false;
+	}
+	// a connection that joins by identifier joins a shared transaction, which has no statement checks
+	D_ASSERT(inherited || statement_checks == 0);
+	if (statement_checks > 0 && access == InheritedAccess::READ_WRITE) {
+		throw TransactionException("cannot inherit the transaction while one of its statements is running that "
+		                           "checks the keys of its rows at the end of the statement");
 	}
 	participants++;
 	if (inherited) {
@@ -220,6 +230,37 @@ bool MetaTransaction::Join(bool inherited) {
 		this->inherited = true;
 	}
 	return true;
+}
+
+bool MetaTransaction::TryRegisterStatementCheck() {
+	lock_guard<mutex> guard(shared_lock);
+	if (!share_id.empty() || inherited) {
+		return false;
+	}
+	statement_checks++;
+	return true;
+}
+
+void MetaTransaction::UnregisterStatementCheck() {
+	lock_guard<mutex> guard(shared_lock);
+	D_ASSERT(statement_checks > 0);
+	statement_checks--;
+}
+
+StatementCheckRegistration::StatementCheckRegistration(shared_ptr<MetaTransaction> transaction_p)
+    : transaction(std::move(transaction_p)) {
+}
+
+StatementCheckRegistration::~StatementCheckRegistration() {
+	transaction->UnregisterStatementCheck();
+}
+
+unique_ptr<StatementCheckRegistration>
+StatementCheckRegistration::TryRegister(shared_ptr<MetaTransaction> transaction) {
+	if (!transaction->TryRegisterStatementCheck()) {
+		return nullptr;
+	}
+	return make_uniq<StatementCheckRegistration>(std::move(transaction));
 }
 
 MetaTransaction::LeaveResult MetaTransaction::Leave(bool commit, bool inherited) {

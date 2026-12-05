@@ -2,9 +2,11 @@
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/execution/executor.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 
 namespace duckdb {
 
@@ -25,10 +27,15 @@ static bool HasKeysToCheck(DuckTableEntry &table) {
 
 unique_ptr<StatementConstraintState> StatementConstraintState::CreateForAppends(ClientContext &context,
                                                                                 DuckTableEntry &table) {
-	// another connection can use the rows of the transaction before the statement ends
-	if (context.transaction.IsInSharedTransaction() || !HasKeysToCheck(table)) {
+	if (!HasKeysToCheck(table)) {
 		return nullptr;
 	}
+	// another connection can use the rows of the transaction before the statement ends: then they are checked per chunk
+	auto registration = context.transaction.TryRegisterStatementCheck();
+	if (!registration) {
+		return nullptr;
+	}
+	Executor::Get(context).AddStatementCheck(std::move(registration));
 	return make_uniq<StatementConstraintState>(table);
 }
 

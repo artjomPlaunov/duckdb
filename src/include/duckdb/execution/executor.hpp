@@ -35,6 +35,7 @@ class Task;
 struct PipelineEventStack;
 struct ProducerToken;
 struct ScheduleEventData;
+class StatementCheckRegistration;
 struct PipelineSchedule;
 
 class Executor {
@@ -141,6 +142,9 @@ public:
 		return completed_pipelines.load();
 	}
 
+	//! Keeps the registration of a statement check until the query ends
+	void AddStatementCheck(unique_ptr<StatementCheckRegistration> registration);
+
 	//! The progress verifier of this query (if debug_verify_progress is enabled)
 	optional_ptr<ProgressVerifier> GetProgressVerifier() {
 		return progress_verifier.get();
@@ -236,5 +240,10 @@ private:
 
 	//! Total time blocked while waiting on tasks, in microseconds
 	atomic<idx_t> blocked_thread_time;
+
+	//! Leaf lock: sink states register while executor_lock is held
+	mutex statement_check_lock;
+	//! The statements of the query that check keys at their end: the transaction is not shared until the query ends
+	vector<unique_ptr<StatementCheckRegistration>> statement_checks;
 };
 } // namespace duckdb

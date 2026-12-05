@@ -231,10 +231,10 @@ void TransactionContext::JoinTransaction(const string &share_id) {
 	}
 	auto not_active = StringUtil::Format("invalid transaction identifier: \"%s\"", share_id);
 	auto aborted = StringUtil::Format("cannot join transaction \"%s\": it was aborted", share_id);
-	EnterTransaction(std::move(source), false, not_active, aborted);
+	EnterTransaction(std::move(source), false, InheritedAccess::READ_WRITE, not_active, aborted);
 }
 
-void TransactionContext::InheritTransaction(ClientContext &source) {
+void TransactionContext::InheritTransaction(ClientContext &source, InheritedAccess access) {
 	if (&source == &context) {
 		throw InvalidInputException("a connection cannot inherit its own transaction");
 	}
@@ -246,12 +246,18 @@ void TransactionContext::InheritTransaction(ClientContext &source) {
 	}
 	// errors invalidate the transaction as they would in the connection it was inherited from
 	invalidation_policy = source.transaction.GetInvalidationPolicy();
-	EnterTransaction(source.transaction.GetCurrentTransaction(), true,
+	EnterTransaction(source.transaction.GetCurrentTransaction(), true, access,
 	                 "cannot inherit the transaction of a connection that has no active transaction",
 	                 "cannot inherit the transaction: it was aborted");
 }
 
-void TransactionContext::EnterTransaction(shared_ptr<MetaTransaction> transaction, bool inherit,
+unique_ptr<StatementCheckRegistration> TransactionContext::TryRegisterStatementCheck() {
+	auto transaction = GetCurrentTransaction();
+	D_ASSERT(transaction);
+	return StatementCheckRegistration::TryRegister(std::move(transaction));
+}
+
+void TransactionContext::EnterTransaction(shared_ptr<MetaTransaction> transaction, bool inherit, InheritedAccess access,
                                           const string &not_active_error, const string &aborted_error) {
 	if (!transaction || transaction->IsFinished()) {
 		throw TransactionException(not_active_error);
@@ -259,7 +265,7 @@ void TransactionContext::EnterTransaction(shared_ptr<MetaTransaction> transactio
 	if (ValidChecker::IsInvalidated(*transaction)) {
 		throw TransactionException(aborted_error);
 	}
-	if (!transaction->Join(inherit)) {
+	if (!transaction->Join(inherit, access)) {
 		throw TransactionException(not_active_error);
 	}
 	// a JOIN TRANSACTION statement runs in a transaction of its own: discard it and continue in the joined one

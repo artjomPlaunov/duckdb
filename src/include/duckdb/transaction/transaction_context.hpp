@@ -21,8 +21,12 @@ namespace duckdb {
 
 class ClientContext;
 class MetaTransaction;
+class StatementCheckRegistration;
 class Transaction;
 class TransactionManager;
+
+//! What a connection that inherits a transaction does in it
+enum class InheritedAccess : uint8_t { READ_WRITE, READ_ONLY };
 
 //! The transaction context keeps track of all the information relating to the
 //! current transaction
@@ -66,7 +70,10 @@ public:
 	bool IsInSharedTransaction();
 	//! Continues in the transaction active on `source` (only outside of a transaction). The connection then cannot
 	//! end the transaction: it stays in it until it is closed, and the transaction cannot commit while it is open.
-	void InheritTransaction(ClientContext &source);
+	//! A connection that only reads can inherit the transaction while one of its statements runs.
+	void InheritTransaction(ClientContext &source, InheritedAccess access = InheritedAccess::READ_WRITE);
+	//! Registers a statement that checks the keys of its rows at its end (nullptr: the transaction is shared)
+	unique_ptr<StatementCheckRegistration> TryRegisterStatementCheck();
 	//! Whether the connection inherited its transaction (see InheritTransaction)
 	bool IsInherited() const {
 		return inherited;
@@ -107,8 +114,8 @@ private:
 	shared_ptr<MetaTransaction> GetCurrentTransaction();
 	void RollbackTransaction(const shared_ptr<MetaTransaction> &transaction, optional_ptr<ErrorData> error);
 	//! Joins `transaction` and continues in it, discarding the current transaction (if any)
-	void EnterTransaction(shared_ptr<MetaTransaction> transaction, bool inherit, const string &not_active_error,
-	                      const string &aborted_error);
+	void EnterTransaction(shared_ptr<MetaTransaction> transaction, bool inherit, InheritedAccess access,
+	                      const string &not_active_error, const string &aborted_error);
 
 	TransactionContext(const TransactionContext &) = delete;
 };

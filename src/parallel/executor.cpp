@@ -1,4 +1,5 @@
 #include "duckdb/execution/executor.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/time_point.hpp"
@@ -37,6 +38,11 @@ Executor::Executor(ClientContext &context) : context(context), executor_tasks(0)
 
 Executor::~Executor() {
 	D_ASSERT(Exception::UncaughtException() || executor_tasks == 0);
+}
+
+void Executor::AddStatementCheck(unique_ptr<StatementCheckRegistration> registration) {
+	lock_guard<mutex> guard(statement_check_lock);
+	statement_checks.push_back(std::move(registration));
 }
 
 Executor &Executor::Get(ClientContext &context) {
@@ -588,6 +594,10 @@ void Executor::Reset() {
 	total_pipelines = 0;
 	error_manager.Reset();
 	progress_verifier.reset();
+	{
+		lock_guard<mutex> guard(statement_check_lock);
+		statement_checks.clear();
+	}
 	pipelines.clear();
 	events.clear();
 	to_be_rescheduled_tasks.clear();

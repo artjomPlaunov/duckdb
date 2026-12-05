@@ -1,0 +1,121 @@
+# name: test/sql/transactions/share_transaction_statement_checks.test
+# description: A transaction cannot be shared while one of its statements checks keys at the end of the statement
+# group: [transactions]
+
+statement ok
+CREATE TABLE p(id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE c(pid INTEGER REFERENCES p(id))
+
+statement ok
+CREATE TABLE nokeys(i INTEGER)
+
+statement ok
+INSERT INTO p VALUES (1), (2)
+
+statement ok
+BEGIN
+
+statement error
+INSERT INTO p SELECT 10 + i + length(share_transaction()) * 0 FROM range(10) t(i)
+----
+cannot share the transaction while one of its statements is running
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement error
+INSERT INTO c SELECT 1 + length(share_transaction()) * 0 FROM range(10)
+----
+cannot share the transaction while one of its statements is running
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement error
+DELETE FROM p WHERE id = 2 AND share_transaction() IS NOT NULL
+----
+cannot share the transaction while one of its statements is running
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement error
+UPDATE p SET id = id + 10 WHERE share_transaction() IS NOT NULL
+----
+cannot share the transaction while one of its statements is running
+
+statement ok
+ROLLBACK
+
+# a MERGE INTO with several actions
+statement ok
+BEGIN
+
+statement error
+MERGE INTO p USING (SELECT i, length(share_transaction()) AS l FROM range(4) t(i)) s ON p.id = s.i
+WHEN MATCHED AND s.i = 2 THEN DELETE WHEN MATCHED THEN UPDATE SET id = s.i + 10 WHEN NOT MATCHED THEN INSERT VALUES (s.i + 20 + s.l * 0)
+----
+cannot share the transaction while one of its statements is running
+
+statement ok
+ROLLBACK
+
+# a table without keys to check
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO nokeys SELECT length(share_transaction()) FROM range(3)
+
+statement ok
+ROLLBACK
+
+# a shared transaction checks per chunk
+statement ok
+BEGIN
+
+statement ok
+SELECT share_transaction()
+
+statement ok
+INSERT INTO p SELECT 10 + i + length(share_transaction()) * 0 FROM range(10) t(i)
+
+statement ok
+ROLLBACK
+
+# after the statement ends the transaction can be shared, also after a prepared statement that keeps its plan
+statement ok
+PREPARE ins AS INSERT INTO p VALUES ($1)
+
+statement ok
+BEGIN
+
+statement ok
+EXECUTE ins(3)
+
+statement ok
+INSERT INTO c VALUES (3)
+
+query I
+SELECT length(share_transaction())
+----
+36
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM p
+----
+2

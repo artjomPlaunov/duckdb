@@ -84,7 +84,7 @@ void TableFunctionQueryFilter::ReadFilterQuery(ClientContext &context, const str
 			throw InvalidInputException("The filter query must be a single SELECT statement");
 		}
 		// a failing filter query affects the transaction of the caller as a failing statement of the caller would
-		inner.transaction.InheritTransaction(context);
+		inner.transaction.InheritTransaction(context, InheritedAccess::READ_ONLY);
 		auto prepared = connection.Prepare(std::move(statements[0]));
 		if (prepared->HasError()) {
 			prepared->GetErrorObject().Throw();

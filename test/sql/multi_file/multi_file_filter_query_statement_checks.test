@@ -1,0 +1,32 @@
+# name: test/sql/multi_file/multi_file_filter_query_statement_checks.test
+# description: The filter query of a file scanned by a statement that checks keys at its end inherits the transaction
+# group: [multi_file]
+
+require parquet
+
+statement ok
+COPY (SELECT i a FROM range(10) t(i)) TO '{TEST_DIR}/filter_query_statement_checks.parquet'
+
+statement ok
+CREATE TABLE del(pos BIGINT)
+
+statement ok
+CREATE TABLE pk(a BIGINT PRIMARY KEY)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO del VALUES (3)
+
+statement ok
+INSERT INTO pk SELECT * FROM read_parquet([{'filename': '{TEST_DIR}/filter_query_statement_checks.parquet', 'filter_query':
+    'SELECT 0::BIGINT, pos, NULL::BIT FROM del UNION ALL SELECT pos + 1, NULL::BIGINT, NULL::BIT FROM del'}])
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(a) FROM pk
+----
+9	42
