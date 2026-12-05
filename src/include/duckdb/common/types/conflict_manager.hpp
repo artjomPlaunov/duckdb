@@ -53,8 +53,6 @@ public:
 	bool AddSecondHit(const idx_t index_in_chunk, const row_t row_id);
 	//! Returns true, if we need to throw, otherwise, adds the NULL and returns false.
 	bool AddNull(const idx_t index_in_chunk);
-	//! Returns the index of the first (in)valid row, if any.
-	optional_idx GetFirstInvalidIndex(const idx_t count, const bool negate = false);
 
 	//! Finalizes a global conflict manager.
 	void FinalizeGlobal(DuckTransaction &transaction, DataTable &table);
@@ -122,15 +120,6 @@ public:
 	SelectionVector &GetInvertedSel() const {
 		D_ASSERT(!conflict_data[SECOND].sel);
 		return *conflict_data[FIRST].inverted_sel;
-	}
-	//! Returns the first index in a chunk with a conflict.
-	idx_t GetFirstIndex() const {
-		return GetInvertedSel().get_index(0);
-	}
-	//! Returns the validity array of the first conflict data.
-	ValidityArray &GetFirstValidity() {
-		D_ASSERT(HasConflicts());
-		return conflict_data[FIRST].validity;
 	}
 
 private:

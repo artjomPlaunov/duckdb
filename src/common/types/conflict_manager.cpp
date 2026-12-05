@@ -104,18 +104,6 @@ bool ConflictManager::AddNull(const idx_t index_in_chunk) {
 	return AddHit(index_in_chunk, row_id);
 }
 
-optional_idx ConflictManager::GetFirstInvalidIndex(const idx_t count, const bool negate) {
-	auto &validity = GetFirstValidity();
-	for (idx_t i = 0; i < count; i++) {
-		if (negate && !validity.RowIsValid(i)) {
-			return i;
-		} else if (!negate && validity.RowIsValid(i)) {
-			return i;
-		}
-	}
-	return optional_idx();
-}
-
 void ConflictManager::Finalize(const std::function<bool(const row_t row_id)> &callback) {
 	if (!GetConflictData(SECOND).sel) {
 		return;
@@ -156,10 +144,6 @@ bool ConflictManager::ShouldThrow(const idx_t index_in_chunk) const {
 bool ConflictManager::IgnoreNulls() const {
 	switch (verify_existence_type) {
 	case VerifyExistenceType::APPEND:
-		return true;
-	case VerifyExistenceType::APPEND_FK:
-		return false;
-	case VerifyExistenceType::DELETE_FK:
 		return true;
 	default:
 		throw InternalException("Type not implemented for VerifyExistenceType");

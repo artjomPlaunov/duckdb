@@ -1037,18 +1037,6 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 		return;
 	}
 
-	// Fast path for FOREIGN KEY constraints.
-	// Up to here, the above code paths work implicitly for FKs, as the leaf is inlined.
-	// FIXME: proper foreign key + delete ART support.
-	if (index_constraint_type == IndexConstraintType::FOREIGN) {
-		D_ASSERT(deleted_row_ids.empty());
-		// We don't handle FK conflicts in UPSERT, so the row ID should not matter.
-		if (manager.AddHit(i, MAX_ROW_ID)) {
-			conflict_idx = i;
-		}
-		return;
-	}
-
 	// Scan the two row IDs in the leaf.
 	Iterator it(*this);
 	it.FindMinimum(leaf_ptr);

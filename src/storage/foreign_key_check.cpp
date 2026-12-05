@@ -331,8 +331,8 @@ public:
 		return SelectKeys(referenced, true, sel);
 	}
 
-	//! Verifies removed committed rows; with only_deleted, the rows that the transaction does not delete are skipped
-	void VerifyCommittedRows(Vector &row_ids, idx_t count, bool only_deleted) {
+	//! Verifies the removed committed rows that the transaction deletes (the other ones are skipped)
+	void VerifyCommittedRows(Vector &row_ids, idx_t count) {
 		auto column_ids = GetColumnIds(key_columns);
 		column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 		vector<LogicalType> fetch_types;
@@ -345,19 +345,17 @@ public:
 		ColumnFetchState fetch_state(context.GetContext());
 		auto &parent_table = parent.GetStorage();
 		parent_table.FetchCommitted(fetched, column_ids, row_ids, count, fetch_state);
-		if (only_deleted) {
-			SelectionVector sel(STANDARD_VECTOR_SIZE);
-			idx_t deleted_count = 0;
-			for (auto entry : fetched.data.back().Values<row_t>()) {
-				if (!IsLive(transaction, parent_table, entry.GetValue())) {
-					sel.set_index(deleted_count++, entry.GetIndex());
-				}
+		SelectionVector sel(STANDARD_VECTOR_SIZE);
+		idx_t deleted_count = 0;
+		for (auto entry : fetched.data.back().Values<row_t>()) {
+			if (!IsLive(transaction, parent_table, entry.GetValue())) {
+				sel.set_index(deleted_count++, entry.GetIndex());
 			}
-			if (deleted_count == 0) {
-				return;
-			}
-			fetched.Slice(sel, deleted_count);
 		}
+		if (deleted_count == 0) {
+			return;
+		}
+		fetched.Slice(sel, deleted_count);
 		VerifyRows(fetched);
 	}
 
@@ -633,7 +631,7 @@ void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, DuckTransaction 
 		for (idx_t offset = 0; offset < row_ids.size(); offset += STANDARD_VECTOR_SIZE) {
 			auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, row_ids.size() - offset);
 			Vector fetch_ids(LogicalType::ROW_TYPE, data_ptr_cast(row_ids.data() + offset), count);
-			check.VerifyCommittedRows(fetch_ids, count, true);
+			check.VerifyCommittedRows(fetch_ids, count);
 		}
 		check.ThrowIfViolated();
 	}
