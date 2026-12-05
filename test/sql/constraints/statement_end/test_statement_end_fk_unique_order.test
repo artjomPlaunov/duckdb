@@ -30,6 +30,22 @@ INSERT INTO cu VALUES (2, 99999), (1, 1);
 ----
 <REGEX>:Constraint Error:.*Duplicate key "id: 1".*
 
+# the statement starts inside a storage vector: its violations are ordered by storage row, the missing parent key
+# (storage row 100) comes before the duplicate key (storage row 2090, in the next vector)
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO cu SELECT range + 10000, 1 FROM range(100);
+
+statement error
+INSERT INTO cu SELECT CASE WHEN range = 1990 THEN 1 ELSE range + 20000 END, CASE WHEN range = 0 THEN 99999 ELSE 1 END FROM range(2048);
+----
+<REGEX>:Constraint Error:.*key "id: 99999" does not exist.*
+
+statement ok
+ROLLBACK
+
 query I
 SELECT count(*) FROM cu
 ----

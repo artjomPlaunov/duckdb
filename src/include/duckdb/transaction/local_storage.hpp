@@ -18,8 +18,6 @@
 
 namespace duckdb {
 
-//! Whether a scan of the local storage stops when the query is interrupted
-enum class LocalScanInterrupt : uint8_t { ALLOWED, NOT_ALLOWED };
 class AttachedDatabase;
 class Allocator;
 class BoundConstraint;
@@ -43,6 +41,9 @@ struct LocalAppendState;
 struct ParallelCollectionScanState;
 struct TableAppendState;
 struct TransactionData;
+
+//! Whether a scan of the local storage stops when the query is interrupted
+enum class LocalScanInterrupt : uint8_t { ALLOWED, NOT_ALLOWED };
 
 //! Ranges [start, end) of row ids of the transaction-local storage
 using LocalRowRanges = vector<pair<row_t, row_t>>;

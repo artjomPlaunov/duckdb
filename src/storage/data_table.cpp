@@ -1034,7 +1034,7 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, Colum
 void DataTable::VerifyStatementConstraints(ClientContext &context, StatementConstraintState &state) {
 	auto new_rows = state.TakeNewRows();
 	bool missing_parent_keys = state.missing_parent_keys.exchange(false);
-	auto deleted_rows = state.deleted_rows.get();
+	optional_ptr<StatementDeletedRows> deleted_rows = state.deleted_rows.get();
 	if (new_rows.empty() && !deleted_rows) {
 		return;
 	}

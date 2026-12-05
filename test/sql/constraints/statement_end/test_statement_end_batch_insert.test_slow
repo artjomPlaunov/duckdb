@@ -1,4 +1,4 @@
-# name: test/sql/constraints/statement_end/test_statement_end_batch_insert.test
+# name: test/sql/constraints/statement_end/test_statement_end_batch_insert.test_slow
 # description: Guards the unique key errors of the batch insert (INSERT ... SELECT and COPY with preserved order), unchanged by probing the keys at the end of the statement
 # group: [statement_end]
 
