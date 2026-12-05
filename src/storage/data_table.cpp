@@ -1400,6 +1400,9 @@ unique_ptr<TableDeleteState> DataTable::InitializeDelete(TableCatalogEntry &tabl
 	    statement_state ? statement_state->deleted_rows != nullptr : StatementDeletedRows::IsReferenced(table_entry);
 	if (check_keys) {
 		result->deleted_rows = make_uniq<StatementDeletedRows>(context, table_entry);
+		if (!statement_state) {
+			result->deleted_rows->KeepAllRows();
+		}
 	}
 	return result;
 }

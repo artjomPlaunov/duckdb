@@ -562,6 +562,7 @@ void ForeignKeyCheck::VerifyRemovedKeys(ClientContext &context, StatementDeleted
 	}
 	// the first violation by row id is kept
 	for (auto &rows : deleted_rows.rows->Chunks()) {
+		context.FastInterruptCheck();
 		check.VerifyRows(rows);
 	}
 	check.ThrowIfViolated();

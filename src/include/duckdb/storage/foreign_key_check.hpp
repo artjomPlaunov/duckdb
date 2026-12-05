@@ -40,6 +40,10 @@ public:
 	void Combine(StatementDeletedRows &other);
 	//! Removes the rows, once they are checked
 	void Reset();
+	//! Keeps every deleted row instead of selecting the referenced ones first (they are checked right after)
+	void KeepAllRows() {
+		keep_all_rows = true;
+	}
 
 private:
 	friend class ForeignKeyCheck;
@@ -47,7 +51,8 @@ private:
 	DuckTableEntry &table;
 	//! The referenced columns of the table, sorted
 	vector<PhysicalIndex> key_columns;
-	//! Whether the table references itself: the statement can change the children, so every row is kept
+	//! Whether every row is kept: the table references itself (the statement can change the children), or the rows
+	//! are checked after each delete
 	bool keep_all_rows;
 	//! The key columns followed by the row id
 	vector<LogicalType> row_types;
