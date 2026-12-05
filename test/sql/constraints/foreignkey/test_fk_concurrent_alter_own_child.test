@@ -33,7 +33,8 @@ query I
 SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)
 ----
 0
-# delete without the error expectation: does the commit keep the orphan
+
+# a delete without the error expectation keeps no orphan after the commit
 statement ok con1
 BEGIN
 

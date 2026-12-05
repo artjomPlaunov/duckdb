@@ -22,7 +22,7 @@ INSERT INTO cu VALUES (1, 99999);
 statement error
 INSERT INTO cu SELECT range, CASE WHEN range = 3000 THEN 99999 ELSE 1 END FROM range(2, 5000) UNION ALL SELECT 1, 1;
 ----
-<REGEX>:Constraint Error:.*key "pid: 99999" does not exist.*
+<REGEX>:Constraint Error:.*key "id: 99999" does not exist.*
 
 query I
 SELECT count(*) FROM cu
