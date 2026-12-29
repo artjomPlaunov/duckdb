@@ -16,6 +16,7 @@
 namespace duckdb {
 
 struct DeleteInfo;
+class DuckTableEntry;
 class MetadataManager;
 class BufferManager;
 struct MetaBlockPointer;
@@ -38,9 +39,10 @@ public:
 	void RevertAppend(idx_t new_count);
 	void CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count);
 
-	//! Writes a delete or an update into the rows of the vector (see ChunkVectorInfo::WriteRows)
-	void WriteRows(idx_t vector_idx, TransactionData transaction, const row_t ids[], idx_t count, row_t offset,
-	               bool is_update, WrittenRows &written);
+	//! Writes a delete or an update into the rows of the vector (see ChunkVectorInfo::WriteRows), and pushes its
+	//! undo entry
+	void WriteRows(idx_t vector_idx, TransactionData transaction, DuckTableEntry &table_entry, idx_t base_row,
+	               const row_t ids[], idx_t count, row_t offset, bool is_update, WrittenRows &written);
 	//! Replaces the ids of old_id on the rows of a write by those of new_id (see ChunkVectorInfo::CommitWrite)
 	void CommitWrite(transaction_t old_id, transaction_t new_id, const DeleteInfo &info, bool is_delete);
 	//! Rolls back a write (see ChunkVectorInfo::RollbackWrite)

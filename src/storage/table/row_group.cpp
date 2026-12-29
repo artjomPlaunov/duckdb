@@ -2500,23 +2500,7 @@ void RowGroup::Verify() {
 void RowGroup::WriteRows(TransactionData transaction, DuckTableEntry &table_entry, idx_t vector_idx, idx_t base_row,
                          const row_t ids[], idx_t count, row_t offset, bool is_update, WrittenRows &written) {
 	auto &version_info = GetOrCreateVersionInfo();
-	version_info.WriteRows(vector_idx, transaction, ids, count, offset, is_update, written);
-	if (transaction.transaction && written.count > 0) {
-		try {
-			transaction.transaction->PushWrite(is_update ? UndoFlags::UPDATE_ROWS : UndoFlags::DELETE_TUPLE,
-			                                   table_entry, version_info, vector_idx, base_row, written);
-		} catch (...) {
-			try {
-				// without an undo entry, nothing would restore the ids - restore them as the entry would have
-				version_info.RollbackWrite(vector_idx, written.GetStoredRows(), written.count, written.previous_ids,
-				                           written.previous_id_count);
-			} catch (std::exception &ex) {
-				throw FatalException("Failed to restore the version info after failing to push its undo entry: %s",
-				                     ErrorData(ex).Message());
-			}
-			throw;
-		}
-	}
+	version_info.WriteRows(vector_idx, transaction, table_entry, base_row, ids, count, offset, is_update, written);
 }
 
 void VersionDeleteState::Delete(row_t row_id) {

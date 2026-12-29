@@ -1,5 +1,8 @@
 #include "duckdb/storage/table/row_version_manager.hpp"
+#include "duckdb/common/enums/undo_flags.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/transaction/delete_info.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 #include "duckdb/storage/metadata/metadata_manager.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
@@ -197,11 +200,30 @@ ChunkVectorInfo &RowVersionManager::GetVectorInfo(idx_t vector_idx) {
 	return *vector_info[vector_idx];
 }
 
-void RowVersionManager::WriteRows(idx_t vector_idx, TransactionData transaction, const row_t ids[], idx_t count,
-                                  row_t offset, bool is_update, WrittenRows &written) {
+void RowVersionManager::WriteRows(idx_t vector_idx, TransactionData transaction, DuckTableEntry &table_entry,
+                                  idx_t base_row, const row_t ids[], idx_t count, row_t offset, bool is_update,
+                                  WrittenRows &written) {
 	lock_guard<mutex> lock(version_lock);
 	needs_compression_check = true;
-	GetVectorInfo(vector_idx).WriteRows(transaction, ids, count, offset, is_update, written);
+	auto &info = GetVectorInfo(vector_idx);
+	info.WriteRows(transaction, ids, count, offset, is_update, written);
+	if (!transaction.transaction || written.count == 0) {
+		return;
+	}
+	// rollback restores the ids newest entry first: push under the lock, so that the entries are in write order
+	try {
+		transaction.transaction->PushWrite(is_update ? UndoFlags::UPDATE_ROWS : UndoFlags::DELETE_TUPLE, table_entry,
+		                                   *this, vector_idx, base_row, written);
+	} catch (...) {
+		try {
+			// without an undo entry, nothing would restore the ids - restore them as the entry would have
+			info.RollbackWrite(written.GetStoredRows(), written.count, written.previous_ids, written.previous_id_count);
+		} catch (std::exception &ex) {
+			throw FatalException("Failed to restore the version info after failing to push its undo entry: %s",
+			                     ErrorData(ex).Message());
+		}
+		throw;
+	}
 }
 
 void RowVersionManager::CommitWrite(transaction_t old_id, transaction_t new_id, const DeleteInfo &info,
