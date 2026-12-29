@@ -1,0 +1,62 @@
+# name: test/optimizer/flat_and_filter_chain.test
+# description: Filters on one column are kept as one flat AND in the scan
+# group: [optimizer]
+
+statement ok
+CREATE TABLE t AS SELECT range::INTEGER AS x FROM range(10);
+
+statement ok
+INSERT INTO t VALUES (NULL);
+
+statement ok
+PRAGMA explain_output = OPTIMIZED_ONLY;
+
+# Filters on one column form one flat AND in the scan
+query II
+EXPLAIN (FORMAT JSON) SELECT x FROM t WHERE x <> 1 AND x <> 2 AND x <> 3 AND x <> 4;
+----
+logical_opt	<REGEX>:(?s).*"Filters": "\(\(x != 1\) AND \(x != 2\) AND \(x != 3\) AND \(x != 4\)\)".*
+
+query I
+SELECT x FROM t WHERE x <> 1 AND x <> 2 AND x <> 3 AND x <> 4 ORDER BY x;
+----
+0
+5
+6
+7
+8
+9
+
+# An AND written nested filters the same rows
+query I
+SELECT x FROM t WHERE ((x <> 1 AND x <> 2) AND x <> 3) AND x <> 4 ORDER BY x;
+----
+0
+5
+6
+7
+8
+9
+
+# A range and an inequality on the same column
+query I
+SELECT x FROM t WHERE x >= 2 AND x < 8 AND x <> 5 AND x IS NOT NULL ORDER BY x;
+----
+2
+3
+4
+6
+7
+
+# A dynamic filter from a Top-N is appended to the same flat AND
+query II
+EXPLAIN (FORMAT JSON) SELECT x FROM t WHERE x <> 1 AND x <> 2 AND x <> 3 ORDER BY x LIMIT 3;
+----
+logical_opt	<REGEX>:(?s).*"Filters": "\(\(x != 1\) AND \(x != 2\) AND \(x != 3\) AND optional: Dynamic Filter \(x\)\)".*
+
+query I
+SELECT x FROM t WHERE x <> 1 AND x <> 2 AND x <> 3 ORDER BY x LIMIT 3;
+----
+0
+4
+5
