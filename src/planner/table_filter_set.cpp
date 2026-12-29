@@ -418,6 +418,12 @@ void TableFilterSet::PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter>
 	} else {
 		// there is already a filter: AND it together
 		auto &existing = ExpressionFilter::GetExpressionFilter(*entry->second, "TableFilterSet::PushFilter");
+		if (existing.expr->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+			// Keep one flat AND per column
+			auto &conjunction = existing.expr->Cast<BoundConjunctionExpression>();
+			conjunction.GetChildrenMutable().push_back(std::move(new_filter.expr));
+			return;
+		}
 		auto and_expr = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 		and_expr->GetChildrenMutable().push_back(std::move(existing.expr));
 		and_expr->GetChildrenMutable().push_back(std::move(new_filter.expr));
